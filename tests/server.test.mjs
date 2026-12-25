@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGameServer } from '../server/server.js';
 import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode, decodePlayer, decodeOrb } from '../js/protocol.js';
-import { TWIST_KEYS, TUNING } from '../js/sim.js';
+import { TWIST_KEYS, TWISTS, TUNING } from '../js/sim.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -327,7 +327,9 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   }
   const orbs = full1.orbs.map(decodeOrb);
   assert.equal(new Set(orbs.map((o) => o.id)).size, orbs.length, 'orb ids are unique');
-  assert.ok(orbs.every((o) => [0, 1].includes(o.type) && [3, 9].includes(o.value)));
+  const orbMult = TWISTS[full1.twistId].orbMult || 1;
+  const orbValues = [TUNING.ORB_VALUE, TUNING.GOLD_VALUE].map((v) => Math.round(v * orbMult));
+  assert.ok(orbs.every((o) => [0, 1].includes(o.type) && orbValues.includes(o.value)), `orb values match twist ${full1.twistId}`);
   assert.ok(orbs.some((o) => o.type === 0) && orbs.some((o) => o.type === 1));
 
   // The room is now playing; the host gets the room state too.
