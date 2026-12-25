@@ -1,5 +1,7 @@
 /* WebSocket client + server URL helpers for NATIONS.IO multiplayer rooms. */
 
+export const PUBLIC_SERVER_URL = 'wss://nations-io-92sw.onrender.com/ws';
+
 export function defaultServerUrl() {
   const p = new URLSearchParams(location.search);
   if (p.get('server')) return p.get('server');
@@ -8,7 +10,7 @@ export function defaultServerUrl() {
     if (saved) return saved;
   } catch (e) { /* storage may be blocked */ }
   if (location.protocol === 'http:' || location.protocol === 'https:') {
-    if (location.hostname.endsWith('github.io')) return '';
+    if (location.hostname.endsWith('github.io')) return PUBLIC_SERVER_URL;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${location.host}/ws`;
   }

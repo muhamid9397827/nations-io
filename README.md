@@ -3,8 +3,8 @@
 لعبة arena سريعة في المتصفح مستوحاة من أسلوب `.io`: تلعب بعلم دولة حقيقي، تجمع الطاقة، تندفع داخل الخصوم لتسرق طاقتهم، ترفع الدرع في اللحظة المناسبة، وتصمد داخل حلبة تتقلص حتى آخر علم.
 A fast browser `.io` arena: play as a real national flag, collect energy, dash through rivals to steal their energy, shield at the right moment and outlast everyone inside a shrinking ring.
 
-> **الحالة | Status:** اللعبة الفردية تعمل بالكامل في المتصفح. اللعب الجماعي الحقيقي عبر WebSocket يعمل على خادم Node المرفق (تم اختباره محليًا بين عميلين مستقلين). GitHub Pages يستضيف الملفات الثابتة فقط ولا يستطيع تشغيل WebSocket — راجع قسم النشر أدناه.
-> Solo play is complete. Real WebSocket multiplayer works on the included Node server (tested locally with two independent browsers). GitHub Pages only serves static files and cannot host WebSockets — see [Deployment](#النشر-المجاني-والقيود--free-hosting--limits).
+> **الحالة | Status:** النسخة المطورة منشورة على **https://muhamid9397827.github.io/nations-io/**، وخادم اللعب الجماعي المجاني يعمل على **https://nations-io-92sw.onrender.com/**. تم اختبار جولة جماعية كاملة بين متصفحين مستقلين عبر الإنترنت. تستخدم نسخة GitHub Pages خادم Render تلقائيًا؛ الخادم المجاني قد ينام بعد 15 دقيقة بلا حركة ويستغرق نحو دقيقة للاستيقاظ.
+> The developed game is live at **https://muhamid9397827.github.io/nations-io/**, with a free multiplayer server at **https://nations-io-92sw.onrender.com/**. A full online round was tested between two independent browsers. GitHub Pages connects to Render automatically; the free server sleeps after 15 idle minutes and takes about a minute to wake.
 
 ---
 
@@ -103,7 +103,7 @@ render.yaml           وصف نشر مجاني على Render (اختياري)
 
 > **مهم:** GitHub Pages استضافة **ثابتة**؛ لا تستطيع تشغيل WebSocket. لذلك:
 > - النشر على GitHub Pages يجعل **السولو والقائمة** يعملان لكل الزوار مباشرة.
-> - اللعب الجماعي يحتاج **خادم WebSocket خارجيًا** (مجاني إن وُجد) يُشار إليه عبر `?server=wss://...` أو حقل الخادم. لا توجد حاليًا خدمة مدفوعة مفعّلة ولا نية لشراء واحدة دون موافقتك.
+> - الخادم الخارجي المجاني الحالي هو **Render Free**: `wss://nations-io-92sw.onrender.com/ws`، وتستخدمه نسخة GitHub Pages افتراضيًا. يمكن تجاوزه عبر `?server=wss://...` أو حقل الخادم. لا توجد أي خدمة مدفوعة مفعّلة.
 
 خيارات مجانية واقعية (الحدود تتغير — تحقق من الصفحات الرسمية قبل الاعتماد):
 
@@ -178,4 +178,4 @@ Point the static client at a deployed server through the “Server address” fi
   - Solo: start, pause/resume freezing the timer, keyboard movement out of the ring, dash/shield input, elimination → result screen → play again, pause → quit to menu, stats saved.
   - Mobile: no horizontal overflow, touch controls visible, virtual joystick moves the flag, dash/shield buttons cost energy, pause → quit.
   - Multiplayer in **two separate browser instances**: room creation, guest auto-join via invite link, host-only controls, bots toggle propagation, server-accepted movement, synced countdown, 16-second round end on both clients, validated results, guest rematch guard, host return-to-lobby, second round start, host leave (guest stays in round; server still reports 1 room / 1 player), guest leave (room cleaned up), **zero console or network errors**.
-- Browser tests are development checks kept outside the repository (the repo's `npm test` suite needs no browser). Public deployment and `git push` were not possible from the build environment because no GitHub credentials were available.
+- Browser tests are development checks kept outside the repository (the repo's `npm test` suite needs no browser). The developed version was pushed with GitHub CLI and deployed to GitHub Pages from `main` / root. The free Render service `https://nations-io-92sw.onrender.com/` passed a full 172-second public multiplayer E2E round between two independent browsers, including invite auto-join, host-only controls, authoritative movement, synchronized results, rematch, host migration and room cleanup, with zero console/network errors.
