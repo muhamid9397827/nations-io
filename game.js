@@ -1,17 +1,1591 @@
-'use strict';
-const c=document.querySelector('#arena'),g=c.getContext('2d'),sel=document.querySelector('#nation'),X=480,Y=320;
-const nations=[['sy','سوريا'],['de','ألمانيا'],['tr','تركيا'],['fr','فرنسا'],['ua','أوكرانيا'],['it','إيطاليا'],['jp','اليابان'],['pl','بولندا'],['at','النمسا'],['nl','هولندا'],['ro','رومانيا'],['id','إندونيسيا'],['ng','نيجيريا']];
-const images={};for(const [id,name] of nations){sel.add(new Option(name,id));const im=new Image();im.src='flags/'+id+'.svg';images[id]=im}
-let actors=[],food=[],p,target,t=0,state='ready',last=0;
-const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),center={x:X,y:Y},radius=()=>Math.max(85,300-Math.max(0,t-10)*2.5);
-function spot(){let a=Math.random()*Math.PI*2,r=Math.sqrt(Math.random())*(radius()-15);return{x:X+Math.cos(a)*r,y:Y+Math.sin(a)*r}}
-function reset(){t=0;state='ready';target={...center};let ids=[sel.value,...nations.map(n=>n[0]).filter(id=>id!==sel.value)];actors=ids.map((id,i)=>({id,x:X+(i?220*Math.cos(i*Math.PI/6):0),y:Y+(i?220*Math.sin(i*Math.PI/6):0),vx:0,vy:0,e:35,r:22,cd:0,shield:0,attack:0,alive:true}));p=actors[0];food=Array.from({length:110},spot)}
-function start(){reset();state='play'}function dash(o,d){if(state!=='play'||!o.alive||o.cd>0||o.e<8)return;let l=dist(o,d);if(l<1)return;o.e-=8;o.cd=1.5;o.attack=.32;o.vx+=(d.x-o.x)/l*550;o.vy+=(d.y-o.y)/l*550}
-function shield(){if(state==='play'&&p.e>=15&&!p.shield){p.e-=15;p.shield=3}}
-function aim(e){let b=c.getBoundingClientRect();target={x:(e.clientX-b.left)*c.width/b.width,y:(e.clientY-b.top)*c.height/b.height}}
-c.onpointermove=aim;c.onpointerdown=e=>{aim(e);if(state==='ready')start();else if(e.pointerType==='mouse')dash(p,target)};document.querySelector('#start').onclick=start;sel.onchange=reset;document.querySelector('#dash').onclick=()=>dash(p,target);document.querySelector('#shield').onclick=shield;window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();dash(p,target)}if(e.code==='KeyE')shield()});
-function update(dt){if(state!=='play')return;t+=dt;let live=actors.filter(o=>o.alive);for(const o of live){o.cd=Math.max(0,o.cd-dt);o.attack=Math.max(0,o.attack-dt);o.shield=Math.max(0,o.shield-dt);o.r=17+Math.sqrt(o.e);let d=target;if(o!==p){let enemy=live.filter(b=>b!==o).sort((a,b)=>dist(a,o)-dist(b,o))[0];d=dist(o,center)>radius()*.8?center:enemy&&dist(o,enemy)<135&&o.e>enemy.e*.8?enemy:food.reduce((a,b)=>dist(a,o)<dist(b,o)?a:b);if(d===enemy&&Math.random()<dt*1.3)dash(o,d)}let l=dist(o,d)||1,s=Math.min(175,l*6);o.vx+=(d.x-o.x)/l*s*dt*6;o.vy+=(d.y-o.y)/l*s*dt*6;o.x+=o.vx*dt;o.y+=o.vy*dt;o.vx*=Math.exp(-5*dt);o.vy*=Math.exp(-5*dt);food.forEach((f,i)=>{if(dist(o,f)<o.r){o.e=Math.min(150,o.e+3);food[i]=spot()}})}
-for(let i=0;i<live.length;i++)for(let j=i+1;j<live.length;j++){let a=live[i],b=live[j],l=dist(a,b)||.01,over=a.r+b.r-l;if(over<=0)continue;let nx=(b.x-a.x)/l,ny=(b.y-a.y)/l;a.x-=nx*over/2;a.y-=ny*over/2;b.x+=nx*over/2;b.y+=ny*over/2;let v=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;if(v<=0)continue;a.vx-=nx*v*.9;a.vy-=ny*v*.9;b.vx+=nx*v*.9;b.vy+=ny*v*.9;let attacker=a.attack&&!b.attack?a:b.attack&&!a.attack?b:null;if(attacker&&v>90){let victim=attacker===a?b:a;attacker.attack=0;if(!victim.shield){let n=Math.min(18,victim.e);victim.e-=n;attacker.e=Math.min(150,attacker.e+n)}}}
-for(const o of live){if(dist(o,center)>radius())o.e=Math.max(0,o.e-25*dt);if(o.e<=0)o.alive=false}let survivors=actors.filter(o=>o.alive);if(!p.alive)state='lose';else if(survivors.length===1)state='win';else if(t>=100)state=survivors.sort((a,b)=>b.e-a.e)[0]===p?'win':'lose'}
-function draw(){g.fillStyle='#402332';g.fillRect(0,0,c.width,c.height);g.beginPath();g.arc(X,Y,radius(),0,Math.PI*2);g.fillStyle='#18354a';g.fill();g.strokeStyle='#ff7188';g.lineWidth=4;g.stroke();for(const f of food){if(dist(f,center)>radius())continue;g.fillStyle='#ffd36b';g.beginPath();g.arc(f.x,f.y,3,0,7);g.fill()}for(const o of actors.filter(o=>o.alive)){let w=o.r*2.2,h=w*2/3;if(o.shield||o===p){g.strokeStyle=o.shield?'#70ffd0':'#75cfff';g.lineWidth=3;g.strokeRect(o.x-w/2-4,o.y-h/2-4,w+8,h+8)}let im=images[o.id];if(im.complete&&im.naturalWidth)g.drawImage(im,o.x-w/2,o.y-h/2,w,h);else{g.fillStyle='#777';g.fillRect(o.x-w/2,o.y-h/2,w,h)}g.textAlign='center';g.fillStyle='white';g.font='bold 13px Arial';g.fillText(nations.find(n=>n[0]===o.id)[1],o.x,o.y+h/2+15);g.fillStyle='#ffd36b';g.fillText(Math.floor(o.e),o.x,o.y+h/2+29)}document.querySelector('#stats').textContent='الطاقة: '+Math.floor(p.e)+' | الناجون: '+actors.filter(o=>o.alive).length+' | الوقت: '+Math.max(0,Math.ceil(100-t));document.querySelector('#status').textContent=state==='win'?'انتصار!':state==='lose'?'انتهت الجولة':state==='ready'?'اختر دولتك وابدأ':'اجمع الطاقة وهاجم الخصوم';if(state!=='play'){g.fillStyle='#08101bbb';g.fillRect(0,0,c.width,c.height);g.fillStyle='white';g.font='bold 42px Arial';g.textAlign='center';g.fillText(state==='ready'?'NATIONS.IO':state==='win'?'VICTORY':'ELIMINATED',X,Y)}}
-reset();function loop(n){let dt=Math.min(.04,(n-last)/1000||.016);last=n;update(dt);draw();requestAnimationFrame(loop)}requestAnimationFrame(loop);
+/*
+ * NATIONS.IO — browser application.
+ * Solo play, attract mode, rendering, HUD, controls, audio and the multiplayer
+ * WebSocket client. The simulation itself lives in js/sim.js and is shared with
+ * the authoritative server in server/server.js.
+ */
+import { Sim, TUNING, DIFFICULTY, POWERUPS } from './js/sim.js';
+import { COUNTRY_MAP, flagPath, loadFlags, countryName } from './js/flags.js';
+import { STRINGS, makeT, applyStaticTranslations } from './js/i18n.js';
+import { Sfx } from './js/audio.js';
+import { Renderer } from './js/render.js';
+import { NetClient, defaultServerUrl, normalizeServerUrl } from './js/net.js';
+import { MP as NET, normalizeCode, validRoomCode, decodePlayer, decodeOrb } from './js/protocol.js';
+
+/* ------------------------------------------------------------------ helpers */
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, k) => a + (b - a) * k;
+const STEP = 1 / 60;
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC_MAP[c]); }
+function setText(node, s) { if (node && node.textContent !== s) node.textContent = s; }
+function setHidden(node, hidden) { if (node) node.classList.toggle('hidden', !!hidden); }
+function fmtTime(sec) { const s = Math.max(0, Math.ceil(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+function sanitizeName(raw) {
+  return String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f<>"'`&]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
+}
+function detectTouch() {
+  try {
+    return window.matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && !window.matchMedia('(pointer: fine)').matches);
+  } catch (e) { return 'ontouchstart' in window; }
+}
+
+/* --------------------------------------------------------------- DOM refs */
+const R = {};
+[
+  ['app', 'app'], ['canvas', 'arena'], ['hud', 'hud'], ['menu', 'menu'],
+  ['hudFlag', 'hud-flag'], ['hudName', 'hud-name'], ['energyBar', 'hud-energy-bar'],
+  ['energyFill', 'hud-energy-fill'], ['energyText', 'hud-energy-text'],
+  ['hudRank', 'hud-rank'], ['hudKills', 'hud-kills'], ['hudExtra', 'hud-extra'],
+  ['hudTime', 'hud-time'], ['hudAlive', 'hud-alive'], ['btnPause', 'btn-pause'],
+  ['hudTwist', 'hud-twist'], ['eventBanner', 'event-banner'], ['eventTag', 'event-tag'],
+  ['eventTitle', 'event-title'], ['eventDesc', 'event-desc'], ['eventProgress', 'event-progress'],
+  ['lbList', 'lb-list'], ['powerChips', 'power-chips'], ['killFeed', 'kill-feed'],
+  ['spectate', 'spectate-banner'], ['hudHint', 'hud-hint'],
+  ['touchControls', 'touch-controls'], ['joystick', 'joystick'], ['joystickKnob', 'joystick-knob'],
+  ['touchShield', 'touch-shield'], ['touchDash', 'touch-dash'],
+  ['touchShieldRing', 'touch-shield-ring'], ['touchDashRing', 'touch-dash-ring'],
+  ['btnLang', 'btn-lang'], ['langLabel', 'lang-label'], ['btnSound', 'btn-sound'],
+  ['btnFullscreen', 'btn-fullscreen'], ['btnHowtoTop', 'btn-howto-top'],
+  ['nameInput', 'name-input'], ['selFlag', 'sel-flag'], ['selCountryName', 'sel-country-name'],
+  ['countrySearch', 'country-search'], ['countryGrid', 'country-grid'],
+  ['diffRow', 'diff-row'], ['diffDesc', 'diff-desc'],
+  ['btnSolo', 'btn-solo'], ['btnFriends', 'btn-friends'],
+  ['recWins', 'rec-wins'], ['recBest', 'rec-best'], ['recMatches', 'rec-matches'],
+  ['modalHowto', 'modal-howto'], ['screenPause', 'screen-pause'],
+  ['pauseTitle', 'pause-title'], ['pauseDesc', 'pause-desc'],
+  ['btnResume', 'btn-resume'], ['btnPauseRestart', 'btn-pause-restart'],
+  ['btnPauseSound', 'btn-pause-sound'], ['pauseSoundState', 'pause-sound-state'],
+  ['btnPauseLang', 'btn-pause-lang'], ['pauseLangState', 'pause-lang-state'],
+  ['btnPauseQuit', 'btn-pause-quit'],
+  ['screenResult', 'screen-result'], ['resultBadge', 'result-badge'],
+  ['resultEyebrow', 'result-eyebrow'], ['resultTitle', 'result-title'], ['resultSub', 'result-sub'],
+  ['resultPlace', 'result-place'], ['resultWinnerFlag', 'result-winner-flag'],
+  ['resultWinnerName', 'result-winner-name'], ['resultOf', 'result-of'],
+  ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'],
+  ['resultMpNote', 'result-mp-note'], ['btnAgain', 'btn-again'],
+  ['btnResultMenu', 'btn-result-menu'], ['btnResultLobby', 'btn-result-lobby'],
+  ['screenMp', 'screen-mp'], ['mpConnect', 'mp-connect'], ['mpConnecting', 'mp-connecting'],
+  ['mpLobby', 'mp-lobby'], ['mpMyFlag', 'mp-my-flag'], ['mpMyName', 'mp-my-name'],
+  ['mpMyCountry', 'mp-my-country'], ['btnCreateRoom', 'btn-create-room'],
+  ['mpCodeInput', 'mp-code-input'], ['btnJoinRoom', 'btn-join-room'],
+  ['mpServerInput', 'mp-server-input'], ['mpServerStatus', 'mp-server-status'],
+  ['mpError', 'mp-error'], ['btnMpCancel', 'btn-mp-cancel'],
+  ['lobbyCode', 'lobby-code'], ['btnCopyCode', 'btn-copy-code'], ['btnCopyLink', 'btn-copy-link'],
+  ['lobbyInviteLink', 'lobby-invite-link'], ['lobbyCount', 'lobby-count'],
+  ['lobbyPlayers', 'lobby-players'], ['lobbyBotsWrap', 'lobby-bots-wrap'],
+  ['lobbyBots', 'lobby-bots'], ['lobbyRoleHint', 'lobby-role-hint'],
+  ['lobbyError', 'lobby-error'], ['btnStartMatch', 'btn-start-match'],
+  ['btnLeaveRoom', 'btn-leave-room'],
+  ['loading', 'loading-screen'], ['loadingText', 'loading-text'], ['toast', 'toast'],
+].forEach(([key, id]) => { R[key] = $(id); });
+
+/* ------------------------------------------------------------- profile/lang */
+const PROFILE_KEY = 'nations.profile.v1';
+const DEFAULT_PROFILE = {
+  name: '', country: 'sy', lang: 'ar', sound: true, difficulty: 'normal',
+  stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0 }, server: '',
+};
+function loadProfile() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}') || {}; } catch (e) { p = {}; }
+  const out = { ...DEFAULT_PROFILE, ...p, stats: { ...DEFAULT_PROFILE.stats, ...(p.stats || {}) } };
+  if (!COUNTRY_MAP[out.country]) out.country = 'sy';
+  if (!STRINGS[out.lang]) out.lang = 'ar';
+  if (!DIFFICULTY[out.difficulty]) out.difficulty = 'normal';
+  out.sound = out.sound !== false;
+  out.name = sanitizeName(out.name);
+  out.server = typeof out.server === 'string' ? out.server : '';
+  out.stats.wins = Math.max(0, Number(out.stats.wins) || 0);
+  out.stats.matches = Math.max(0, Number(out.stats.matches) || 0);
+  out.stats.best = Math.max(0, Number(out.stats.best) || 0);
+  out.stats.bestEnergy = Math.max(0, Number(out.stats.bestEnergy) || 0);
+  return out;
+}
+function saveProfile() {
+  try { localStorage.setItem(PROFILE_KEY, JSON.stringify(profile)); } catch (e) { /* storage unavailable */ }
+}
+let profile = null;
+let lang = 'ar';
+let t = makeT('ar');
+let sfx = null;
+let renderer = null;
+let IS_TOUCH = false;
+let mode = 'attract'; // 'attract' | 'solo' | 'mp'
+let paused = false;
+
+function toast(msg, ms = 2300) {
+  if (!R.toast) return;
+  R.toast.textContent = msg;
+  R.toast.classList.remove('hidden');
+  void R.toast.offsetWidth;
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => R.toast.classList.add('hidden'), ms);
+}
+
+function displayName() { return sanitizeName(profile.name) || t('guest'); }
+
+/* ------------------------------------------------------------------ menu UI */
+function renderCountryGrid() {
+  if (!R.countryGrid) return;
+  const q = String(R.countrySearch.value || '').trim().toLowerCase();
+  let html = '';
+  let count = 0;
+  for (const c of Object.values(COUNTRY_MAP)) {
+    const name = lang === 'ar' ? c.ar : c.en;
+    if (q && !(name.toLowerCase().includes(q) || c.ar.includes(q) || c.en.toLowerCase().includes(q) || c.id === q)) continue;
+    count++;
+    const active = c.id === profile.country;
+    html += `<button type="button" class="country-item${active ? ' active' : ''}" data-country="${c.id}" role="option" aria-selected="${active}">` +
+      `<img src="${flagPath(c.id)}" alt="" draggable="false"><span>${esc(name)}</span></button>`;
+  }
+  R.countryGrid.innerHTML = count ? html : `<div class="country-empty">${esc(t('noResults'))}</div>`;
+  if (R.selFlag) {
+    const cid = profile.country;
+    R.selFlag.src = flagPath(cid);
+    setText(R.selCountryName, countryName(cid, lang));
+  }
+}
+
+function renderDifficulty() {
+  if (!R.diffRow) return;
+  let html = '';
+  for (const key of Object.keys(DIFFICULTY)) {
+    const active = key === profile.difficulty;
+    html += `<button type="button" class="diff-btn${active ? ' active' : ''}" data-diff="${key}" role="radio" aria-checked="${active}">${esc(t('diff_' + key))}</button>`;
+  }
+  R.diffRow.innerHTML = html;
+  setText(R.diffDesc, t('diffDesc_' + profile.difficulty));
+}
+
+function renderRecord() {
+  const s = profile.stats;
+  setText(R.recWins, String(s.wins));
+  setText(R.recBest, s.best ? '#' + s.best : '—');
+  setText(R.recMatches, String(s.matches));
+}
+
+function updateSoundUi() {
+  sfx.setEnabled(!!profile.sound);
+  R.btnSound.classList.toggle('off', !profile.sound);
+  R.btnSound.setAttribute('aria-pressed', profile.sound ? 'true' : 'false');
+  setText(R.pauseSoundState, profile.sound ? t('soundOn') : t('soundOff'));
+}
+function toggleSound() {
+  profile.sound = !profile.sound;
+  updateSoundUi();
+  saveProfile();
+  if (profile.sound) sfx.play('ui');
+}
+
+function updateFullscreenUi() {
+  const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  const label = fs ? t('exitFullscreen') : t('fullscreen');
+  R.btnFullscreen.title = label;
+  R.btnFullscreen.setAttribute('aria-label', label);
+  R.btnFullscreen.setAttribute('aria-pressed', fs ? 'true' : 'false');
+  R.btnFullscreen.classList.toggle('on', fs);
+}
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else {
+      const root = document.documentElement;
+      await (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
+    }
+  } catch (e) { /* fullscreen can be blocked by the browser */ }
+}
+
+function updateHintText() {
+  if (R.hudHint) R.hudHint.textContent = IS_TOUCH ? t('hintMobile') : t('hintDesktop');
+}
+
+function updateMpIdentity() {
+  if (!R.mpMyName) return;
+  setText(R.mpMyName, displayName());
+  setText(R.mpMyCountry, countryName(profile.country, lang));
+  R.mpMyFlag.src = flagPath(profile.country);
+}
+
+function refreshPauseTexts() {
+  setText(R.pauseTitle, t('paused'));
+  setText(R.pauseDesc, mode === 'mp' ? t('pauseNetDesc') : t('pausedDesc'));
+  setHidden(R.btnPauseRestart, mode !== 'solo');
+}
+
+let lastTwistId = null;
+function setTwistPill(twistId) {
+  lastTwistId = twistId || 'energyRush';
+  R.hudTwist.innerHTML = `<i></i><span>${esc(t('twistLabel'))}: <b>${esc(t('twist_' + lastTwistId))}</b></span>`;
+}
+
+function applyLang(next, initial) {
+  lang = STRINGS[next] ? next : 'ar';
+  profile.lang = lang;
+  t = makeT(lang);
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  applyStaticTranslations(document, lang);
+  setText(R.langLabel, lang === 'ar' ? 'EN' : 'AR');
+  setText(R.pauseLangState, lang === 'ar' ? 'AR' : 'EN');
+  renderCountryGrid();
+  renderDifficulty();
+  renderRecord();
+  updateMpIdentity();
+  updateFullscreenUi();
+  updateSoundUi();
+  updateHintText();
+  refreshPauseTexts();
+  resetHudCache();
+  if (lastTwistId && (mode === 'solo' || mode === 'mp')) setTwistPill(lastTwistId);
+  if (resultCtx && !R.screenResult.classList.contains('hidden')) paintResult(resultCtx);
+  if (mp.room && !R.screenMp.classList.contains('hidden') && !R.mpLobby.classList.contains('hidden')) renderLobby(mp.room);
+  if (!initial) saveProfile();
+}
+function toggleLang() {
+  applyLang(lang === 'ar' ? 'en' : 'ar');
+  sfx.play('ui');
+}
+
+/* ------------------------------------------------------------------ attract */
+let attractSim = null, attractAcc = 0, attractEndsAt = 0;
+function newAttractSim() {
+  attractSim = new Sim({
+    seed: (Math.random() * 0xffffffff) >>> 0, humans: [], botCount: 10,
+    difficulty: 'normal', endOnHumanDeath: false,
+  });
+  attractAcc = 0; attractEndsAt = 0;
+  renderer.reset(attractSim.seed);
+}
+function updateAttract(dt) {
+  if (!attractSim || attractSim.state === 'ended') {
+    if (!attractEndsAt) attractEndsAt = performance.now() + 1500;
+    if (performance.now() >= attractEndsAt) newAttractSim();
+  } else {
+    attractAcc += dt;
+    let steps = 0;
+    while (attractAcc >= STEP && steps < 5 && attractSim.state === 'playing') {
+      attractAcc -= STEP; steps++;
+      attractSim.update(STEP);
+      const ev = attractSim.drainEvents();
+      if (ev.length) renderer.handleEvents(ev, null, null);
+    }
+    if (attractSim.state === 'ended') { attractEndsAt = performance.now() + 1500; attractAcc = 0; }
+  }
+  renderer.stepFx(dt);
+  renderer.render(attractSim, { attract: true }, dt);
+}
+
+/* -------------------------------------------------------------- HUD helpers */
+const hudCache = {};
+const chipEls = {};
+const POWER_ICONS = {
+  overdrive: 'M13 2L4 14h6l-1 8 9-12h-6z',
+  aegis: 'M12 2L4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3z',
+  magnet: 'M5 3h4v8a3 3 0 006 0V3h4v8a7 7 0 01-14 0z',
+};
+const feedItems = [];
+
+function resetHudCache() {
+  for (const k of Object.keys(hudCache)) delete hudCache[k];
+  for (const k of Object.keys(chipEls)) delete chipEls[k];
+  R.powerChips.innerHTML = '';
+  R.killFeed.innerHTML = '';
+  feedItems.length = 0;
+  R.eventBanner.className = 'event-banner hidden';
+  R.spectate.classList.add('hidden');
+  R.lbList.innerHTML = '';
+  R.energyBar.classList.remove('mid', 'low', 'full');
+  R.energyFill.style.width = '0%';
+}
+
+function addFeed(html, cls = '', ttl = 5200) {
+  const el = document.createElement('div');
+  el.className = 'feed-item' + (cls ? ' ' + cls : '');
+  el.innerHTML = html;
+  R.killFeed.appendChild(el);
+  feedItems.push({ el, until: performance.now() + ttl });
+  while (feedItems.length > 5) feedItems.shift().el.remove();
+}
+function pruneFeed(now) {
+  while (feedItems.length && feedItems[0].until <= now) feedItems.shift().el.remove();
+}
+
+function rankPlayers(players) {
+  const alive = [], dead = [];
+  for (const p of players) (p.alive ? alive : dead).push(p);
+  alive.sort((a, b) => (b.energy || 0) - (a.energy || 0));
+  dead.sort((a, b) => (a.place || 999) - (b.place || 999));
+  return alive.concat(dead);
+}
+
+function paintEvent(event) {
+  const b = R.eventBanner;
+  if (!event) {
+    if (hudCache.evKey !== '') { hudCache.evKey = ''; b.className = 'event-banner hidden'; }
+    return;
+  }
+  const key = event.type + '|' + event.phase;
+  if (hudCache.evKey !== key) {
+    hudCache.evKey = key;
+    b.className = 'event-banner ' + (event.phase === 'warning' ? 'warning ' : '') + event.type;
+    R.eventTag.textContent = t(event.phase === 'warning' ? 'eventWarn' : 'eventLive');
+    R.eventTitle.textContent = t('event_' + event.type);
+    R.eventDesc.textContent = t('eventDesc_' + event.type);
+    void b.offsetWidth;
+  }
+  const span = event.phase === 'warning' ? (event.warn || 1) : (event.dur || 1);
+  const pct = Math.round(clamp((event.t || 0) / span, 0, 1) * 100);
+  if (hudCache.evPct !== pct) { hudCache.evPct = pct; R.eventProgress.style.width = pct + '%'; }
+}
+
+function paintChips(self) {
+  const defs = [
+    ['overdrive', self.overdrive || 0, POWERUPS.overdrive.duration],
+    ['aegis', self.aegis || 0, POWERUPS.aegis.duration],
+    ['magnet', self.magnet || 0, POWERUPS.magnet.duration],
+  ].filter((d) => d[1] > 0.02);
+  const key = defs.map((d) => d[0]).join(',');
+  if (hudCache.chipKey !== key) {
+    hudCache.chipKey = key;
+    R.powerChips.innerHTML = '';
+    for (const k of Object.keys(chipEls)) delete chipEls[k];
+    for (const [k] of defs) {
+      const el = document.createElement('div');
+      el.className = 'power-chip';
+      el.style.setProperty('--chip-color', POWERUPS[k].color);
+      el.innerHTML = `<svg viewBox="0 0 24 24"><path d="${POWER_ICONS[k]}"/></svg>` +
+        `<span>${esc(t('power_' + k))}</span><b></b><i></i>`;
+      R.powerChips.appendChild(el);
+      chipEls[k] = { b: el.querySelector('b'), i: el.querySelector('i') };
+    }
+  }
+  for (const [k, left, dur] of defs) {
+    const c = chipEls[k]; if (!c) continue;
+    const sTxt = left.toFixed(1) + 's';
+    if (c.lastB !== sTxt) { c.lastB = sTxt; c.b.textContent = sTxt; }
+    c.i.style.width = (clamp(left / dur, 0, 1) * 100).toFixed(0) + '%';
+  }
+}
+
+/* One HUD painter for both solo and multiplayer scenes. */
+function paintHud(s) {
+  const self = s.self;
+  if (!self) {
+    setHidden(R.spectate, !(mode === 'mp' && mp.inGame && !mp.ended));
+    return;
+  }
+  const en = Math.max(0, self.energy || 0);
+  const ratio = clamp(en / TUNING.MAX_ENERGY, 0, 1);
+  R.energyFill.style.width = (ratio * 100).toFixed(1) + '%';
+  const enTxt = String(Math.round(en));
+  if (hudCache.enTxt !== enTxt) { hudCache.enTxt = enTxt; R.energyText.textContent = enTxt; }
+  const enCls = en >= TUNING.MAX_ENERGY - 0.5 ? 'full' : ratio < 0.28 ? 'low' : ratio < 0.55 ? 'mid' : '';
+  if (hudCache.enCls !== enCls) {
+    hudCache.enCls = enCls;
+    R.energyBar.classList.remove('mid', 'low', 'full');
+    if (enCls) R.energyBar.classList.add(enCls);
+  }
+  if (hudCache.selfCountry !== self.country) {
+    hudCache.selfCountry = self.country;
+    R.hudFlag.src = flagPath(self.country);
+    R.hudFlag.alt = countryName(self.country, lang);
+  }
+  const selfName = String(self.name || '');
+  if (hudCache.selfName !== selfName) { hudCache.selfName = selfName; R.hudName.textContent = selfName; }
+
+  const ranked = s.ranked;
+  let rank = 0;
+  for (let i = 0; i < ranked.length; i++) {
+    if (String(ranked[i].id) === String(self.id)) { rank = i + 1; break; }
+  }
+  if (hudCache.rank !== rank) { hudCache.rank = rank; R.hudRank.textContent = '#' + (rank || '-'); }
+  const kills = t('hudKillsShort', { n: self.kills || 0 });
+  if (hudCache.kills !== kills) { hudCache.kills = kills; R.hudKills.textContent = kills; }
+
+  let extra = '';
+  if (Math.hypot(self.x, self.y) > (s.radius || 0) + 2) extra = t('hudOutside');
+  else if (self.overdrive > 0) extra = t('power_overdrive') + ' ' + self.overdrive.toFixed(1) + 's';
+  else if (self.aegis > 0) extra = t('power_aegis') + ' ' + self.aegis.toFixed(1) + 's';
+  if (hudCache.extra !== extra) { hudCache.extra = extra; R.hudExtra.textContent = extra; }
+
+  const tm = fmtTime(s.timeLeft);
+  if (hudCache.time !== tm) { hudCache.time = tm; R.hudTime.textContent = tm; }
+  const aliveTxt = t('hudAliveShort', { n: s.alive });
+  if (hudCache.alive !== aliveTxt) { hudCache.alive = aliveTxt; R.hudAlive.textContent = aliveTxt; }
+
+  let lb = '';
+  const top = ranked.slice(0, 6);
+  for (let i = 0; i < top.length; i++) {
+    const p = top[i];
+    const me = String(p.id) === String(self.id);
+    lb += `<li class="lb-row${me ? ' me' : ''}${p.alive ? '' : ' dead'}"><span class="lb-rank">${i + 1}</span>` +
+      `<img src="${flagPath(p.country)}" alt="" draggable="false"><span class="lb-name">${esc(p.name)}</span>` +
+      `<span class="lb-energy">${p.alive ? Math.round(p.energy || 0) : '—'}</span></li>`;
+  }
+  if (hudCache.lb !== lb) { hudCache.lb = lb; R.lbList.innerHTML = lb; }
+
+  if (s.twistId && hudCache.twist !== s.twistId) { hudCache.twist = s.twistId; setTwistPill(s.twistId); }
+  paintEvent(s.event);
+  paintChips(self);
+  setHidden(R.spectate, !(mode === 'mp' && mp.inGame && !mp.ended && !self.alive));
+  pruneFeed(performance.now());
+}
+
+/* -------------------------------------------------------- gameplay events */
+function decorateEvents(events) {
+  for (const e of events) {
+    if (e.type === 'block') e._blockText = t('toastBlocked');
+    else if (e.type === 'clash') e._clashText = t('toastClash');
+    else if (e.type === 'power') e._powerName = t('power_' + e.power);
+  }
+}
+
+/* Shared between solo (localId 'me') and multiplayer (localId = server client id). */
+function handleGameEvents(events, localId, getPlayer, getPos) {
+  for (const e of events) {
+    const mine = e.id != null && String(e.id) === String(localId);
+    const byMe = e.by != null && String(e.by) === String(localId);
+    const victimMe = e.victim != null && String(e.victim) === String(localId);
+    switch (e.type) {
+      case 'orb': if (mine) sfx.play('orb', { combo: e.combo }); break;
+      case 'gold': if (mine) sfx.play('gold'); break;
+      case 'dash': if (mine) sfx.play('dash'); break;
+      case 'shield': if (mine) sfx.play('shield'); break;
+      case 'block': if (mine || byMe) sfx.play('block'); break;
+      case 'clash': {
+        const p = getPos();
+        if (p && Math.hypot(e.x - p.x, e.y - p.y) < 210) sfx.play('clash');
+        break;
+      }
+      case 'steal': if (mine) sfx.play('steal', { combo: 2 }); else if (victimMe) sfx.play('hurt'); break;
+      case 'eliminate': {
+        const victimName = String(e.name || '?');
+        if (byMe && !mine) {
+          addFeed(esc(t('killFeedSelf', { name: victimName })), 'self');
+          sfx.play('eliminate');
+        } else if (mine) {
+          addFeed(esc(t('botEliminated', { name: victimName })), 'bad');
+        } else {
+          const attacker = e.by != null ? getPlayer(e.by) : null;
+          if (attacker) addFeed(esc(t('killFeedOther', { a: attacker.name, b: victimName })), '');
+          else addFeed(esc(t('botEliminated', { name: victimName })), '');
+        }
+        break;
+      }
+      case 'power': if (mine) sfx.play('power'); break;
+      case 'meteor': {
+        const p = getPos();
+        if (p && Math.hypot(e.x - p.x, e.y - p.y) < 620) sfx.play('meteorHit');
+        break;
+      }
+      case 'meteorHit': {
+        if (mine) sfx.play('hurt');
+        else {
+          const p = getPos();
+          if (p && Math.hypot(e.x - p.x, e.y - p.y) < 150) sfx.play('meteorWarn');
+        }
+        break;
+      }
+      case 'meteorBlock': if (mine) sfx.play('shieldBreak'); break;
+      case 'eventWarn': sfx.play('eventWarn'); break;
+      case 'eventStart': sfx.play('eventStart'); break;
+      default: break;
+    }
+  }
+}
+
+/* ------------------------------------------------------------ input state */
+const keys = new Set();
+const mouse = { x: 0, y: 0, active: false };
+const joy = { active: false, id: null, x: 0, y: 0 };
+let dashQueued = false;
+let shieldQueued = false;
+const MOVE_CODES = { KeyW: 1, KeyA: 1, KeyS: 1, KeyD: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
+
+function canControl() {
+  if (paused) return false;
+  if (mode === 'solo') return !!(sim && sim.state === 'playing');
+  if (mode === 'mp') return !!(mp.inGame && !mp.ended);
+  return false;
+}
+
+function getMoveVector(selfScreen) {
+  if (joy.active && (Math.abs(joy.x) > 0.08 || Math.abs(joy.y) > 0.08)) return { x: joy.x, y: joy.y };
+  let kx = 0, ky = 0;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) kx -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) kx += 1;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) ky -= 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) ky += 1;
+  if (kx || ky) {
+    const m = Math.hypot(kx, ky) || 1;
+    return { x: kx / m, y: ky / m };
+  }
+  if (mouse.active && selfScreen) {
+    const dx = mouse.x - selfScreen.x, dy = mouse.y - selfScreen.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 4) {
+      const s = Math.min(1, d / 64);
+      return { x: (dx / d) * s, y: (dy / d) * s };
+    }
+  }
+  return { x: 0, y: 0 };
+}
+
+function worldToScreen(x, y) {
+  const c = renderer.cam;
+  return { x: (x - c.x) * c.zoom + renderer.W / 2, y: (y - c.y) * c.zoom + renderer.H / 2 };
+}
+
+function resetJoystick() {
+  joy.active = false; joy.id = null; joy.x = 0; joy.y = 0;
+  if (R.joystickKnob) R.joystickKnob.style.transform = '';
+}
+function clearInputs() {
+  keys.clear();
+  resetJoystick();
+  dashQueued = false; shieldQueued = false;
+}
+
+/* -------------------------------------------------------------- pause menu */
+function isInGame() { return mode === 'solo' || (mode === 'mp' && mp.inGame); }
+
+function openPause() {
+  if (paused) return;
+  if (mode === 'solo') { if (!sim || sim.state !== 'playing') return; }
+  else if (mode === 'mp') { if (!mp.inGame || mp.ended) return; }
+  else return;
+  paused = true;
+  clearInputs();
+  if (mode === 'solo') soloAcc = 0;
+  refreshPauseTexts();
+  updateSoundUi();
+  setText(R.pauseLangState, lang === 'ar' ? 'AR' : 'EN');
+  setHidden(R.screenPause, false);
+  setHidden(R.touchControls, true);
+  sfx.play('back');
+}
+function resumeFromPause() {
+  if (!paused) return;
+  paused = false;
+  setHidden(R.screenPause, true);
+  if (isInGame()) setHidden(R.touchControls, !IS_TOUCH);
+  if (mode === 'mp') mp.inputAcc = 1;
+  sfx.play('ui');
+}
+function togglePause() { if (paused) resumeFromPause(); else openPause(); }
+
+/* --------------------------------------------------------------- solo play */
+let sim = null;
+let soloAcc = 0;
+let lastTickSec = -1;
+
+function setAppScreen(s) { R.app.dataset.screen = s; }
+function hideAllOverlays() {
+  setHidden(R.modalHowto, true);
+  setHidden(R.screenPause, true);
+  setHidden(R.screenResult, true);
+  setHidden(R.screenMp, true);
+}
+function showHint() {
+  setHidden(R.hudHint, false);
+  R.hudHint.classList.remove('fade');
+  updateHintText();
+  clearTimeout(showHint._timer);
+  showHint._timer = setTimeout(() => R.hudHint.classList.add('fade'), 7000);
+}
+
+function startSolo() {
+  const seed = (Math.random() * 0xffffffff) >>> 0;
+  const botCount = 11 + Math.floor(Math.random() * 8); // 12–19 flags in the arena
+  sim = new Sim({
+    seed, human: { id: 'me', name: displayName(), country: profile.country },
+    botCount, difficulty: profile.difficulty, endOnHumanDeath: true,
+  });
+  sim.selfId = 'me';
+  soloAcc = 0; lastTickSec = -1; paused = false;
+  clearInputs();
+  hideResult();
+  hideAllOverlays();
+  mode = 'solo';
+  renderer.reset(seed, true);
+  setAppScreen('game');
+  setHidden(R.menu, true);
+  setHidden(R.hud, false);
+  setHidden(R.touchControls, !IS_TOUCH);
+  setHidden(R.spectate, true);
+  resetHudCache();
+  setTwistPill(sim.twistId);
+  showHint();
+  sfx.play('start');
+}
+
+function updateSolo(dt) {
+  if (!sim || sim.state !== 'playing' || paused) return;
+  soloAcc += dt;
+  let steps = 0;
+  while (soloAcc >= STEP && steps < 5 && sim.state === 'playing') {
+    soloAcc -= STEP; steps++;
+    const meP = sim.getPlayer('me');
+    let scr = null;
+    if (meP) scr = worldToScreen(meP.x, meP.y);
+    const v = getMoveVector(scr);
+    sim.setInput('me', v.x, v.y, dashQueued, shieldQueued);
+    dashQueued = false; shieldQueued = false;
+    sim.update(STEP);
+    const ev = sim.drainEvents();
+    if (ev.length) {
+      decorateEvents(ev);
+      renderer.handleEvents(ev, 'me', sfx);
+      handleGameEvents(ev, 'me', (id) => sim.getPlayer(id), () => sim.getPlayer('me'));
+    }
+    if (sim.state === 'ended') { soloAcc = 0; onSoloEnded(); break; }
+  }
+  if (sim && sim.state === 'playing') {
+    const sec = Math.ceil(Math.max(0, TUNING.END_TIME - sim.time));
+    if (sec <= 10 && sec > 0 && sec !== lastTickSec) { lastTickSec = sec; sfx.play('tick'); }
+  }
+}
+
+function paintSoloHud() {
+  if (!sim) return;
+  const self = sim.getPlayer('me');
+  const ranked = sim.getRankings();
+  paintHud({
+    self, ranked, alive: sim.aliveCount,
+    timeLeft: Math.max(0, TUNING.END_TIME - sim.time),
+    twistId: sim.twistId, event: sim.event, radius: sim.radius,
+  });
+}
+
+function onSoloEnded() {
+  const self = sim.getPlayer('me');
+  const ranked = sim.getRankings();
+  const winner = sim.getPlayer(sim.winnerId) || ranked[0] || self;
+  let idx = -1;
+  for (let i = 0; i < ranked.length; i++) if (String(ranked[i].id) === 'me') { idx = i; break; }
+  const place = (self && self.place) || idx + 1 || 1;
+  const total = sim.players.length;
+  const prevBestEnergy = profile.stats.bestEnergy || 0;
+  const peak = Math.max(self.maxEnergy || 0, self.energy || 0);
+  const newBest = peak > prevBestEnergy + 0.5;
+  profile.stats.bestEnergy = Math.max(prevBestEnergy, Math.round(peak));
+  profile.stats.matches++;
+  if (place === 1) profile.stats.wins++;
+  if (!profile.stats.best || place < profile.stats.best) profile.stats.best = place;
+  saveProfile();
+  renderRecord();
+  sfx.play(place === 1 ? 'win' : 'lose');
+  showResult({
+    mode: 'solo', place, total, reason: sim.endReason || 'time',
+    winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : profile.country,
+    twistId: sim.twistId, self, newBest, roomWins: null,
+  });
+}
+
+/* ----------------------------------------------------------------- results */
+let resultCtx = null;
+
+function paintResult(d) {
+  const won = d.place === 1;
+  const card = R.screenResult.querySelector('.result-card');
+  card.classList.toggle('lose', !won);
+  R.resultBadge.className = 'result-badge ' + (won ? 'win' : 'lose');
+  R.resultEyebrow.textContent = t('roundOver');
+  let titleKey, sub;
+  if (won) {
+    titleKey = 'victory';
+    sub = d.reason === 'time' ? t('winByTime', { name: d.winnerName }) : t('victoryDesc');
+  } else if (d.reason === 'time') {
+    titleKey = 'timeUp';
+    sub = t('winByTime', { name: d.winnerName });
+  } else {
+    titleKey = 'eliminated';
+    sub = t('eliminatedDesc');
+  }
+  R.resultTitle.textContent = t(titleKey);
+  R.resultSub.textContent = sub;
+  R.resultPlace.textContent = '#' + d.place;
+  R.resultWinnerFlag.src = flagPath(d.winnerCountry || 'sy');
+  R.resultWinnerName.textContent = d.winnerName || '—';
+  R.resultOf.textContent = '#1 • ' + t('ofPlayers', { n: d.total });
+  R.resultTwist.innerHTML = `<span>${esc(t('roundTwist'))}:</span> <b>${esc(t('twist_' + d.twistId))}</b>`;
+  const s = d.self || {};
+  const boxes = [
+    { label: t('statEnergy') + (d.newBest ? ' • ' + t('newBest') : ''), value: Math.round(s.maxEnergy || s.energy || 0), cls: 'gold' },
+    { label: t('statElims'), value: s.kills || 0, cls: 'cyan' },
+    { label: t('statStolen'), value: Math.round(s.energyStolen || 0), cls: '' },
+    { label: t('statOrbs'), value: s.orbsCollected || 0, cls: '' },
+    { label: t('statBlocks'), value: s.shieldBlocks || 0, cls: 'cyan' },
+    { label: t('statTime'), value: fmtTime(s.aliveTime || 0), cls: 'green' },
+  ];
+  R.resultStats.innerHTML = boxes.map((b) =>
+    `<div class="stat-box${b.cls ? ' ' + b.cls : ''}"><span>${esc(String(b.value))}</span><small>${esc(b.label)}</small></div>`
+  ).join('');
+  const isMp = d.mode === 'mp';
+  setHidden(R.btnAgain, isMp);
+  setHidden(R.btnResultLobby, !isMp);
+  setHidden(R.resultMpNote, !isMp);
+  if (isMp) {
+    const scores = (d.roomWins || []).map((w) => `${w.name} ${w.wins}`).join('  ·  ');
+    R.resultMpNote.textContent = scores ? `${t('mpScore')}: ${scores}` : t('mpWaitingResults');
+    R.btnResultLobby.disabled = false;
+  }
+}
+
+function showResult(d) {
+  resultCtx = d;
+  paused = false;
+  clearInputs();
+  setHidden(R.screenPause, true);
+  setHidden(R.touchControls, true);
+  setHidden(R.spectate, true);
+  setHidden(R.hud, true);
+  paintResult(d);
+  setHidden(R.screenResult, false);
+}
+function hideResult() { setHidden(R.screenResult, true); resultCtx = null; }
+
+function onResultLobby() {
+  if (!resultCtx || resultCtx.mode !== 'mp') return;
+  if (!netClient || !mp.room) { toMenu(); return; }
+  if (mp.room.hostId === mp.selfId && mp.room.state === 'ended') {
+    sfx.play('ui');
+    netClient.send({ t: 'toLobby' });
+  } else {
+    toast(t('mpRematchWait'), 2400);
+  }
+}
+
+function onResultAgain() {
+  if (resultCtx && resultCtx.mode === 'mp') { onResultLobby(); return; }
+  hideResult();
+  sfx.play('ui');
+  startSolo();
+}
+
+function onResultMenu() {
+  sfx.play('back');
+  toMenu();
+}
+
+function toMenu() {
+  paused = false;
+  clearInputs();
+  clearTimeout(showHint._timer);
+  mpLeaveRoom();
+  mode = 'attract';
+  sim = null;
+  hideResult();
+  hideAllOverlays();
+  setHidden(R.hud, true);
+  setHidden(R.touchControls, true);
+  setHidden(R.spectate, true);
+  setHidden(R.menu, false);
+  setAppScreen('menu');
+  resetHudCache();
+  lastTwistId = null;
+  if (!attractSim || attractSim.state === 'ended') newAttractSim();
+  else renderer.reset(attractSim.seed);
+  renderRecord();
+}
+
+/* ------------------------------------------------------------ multiplayer */
+let netClient = null;
+const mp = {
+  room: null, selfId: null, serverUrl: '', localName: '', roundTime: TUNING.END_TIME,
+  inGame: false, ended: false,
+  seed: 1, twistId: 'energyRush', time: 0, radius: 900, state: 'lobby',
+  players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
+  snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null,
+};
+
+function setMpError(text, where) {
+  const node = where === 'lobby' ? R.lobbyError : R.mpError;
+  if (!node) return;
+  if (text) { node.textContent = text; node.classList.remove('hidden'); }
+  else { node.textContent = ''; node.classList.add('hidden'); }
+}
+
+function errText(code) {
+  const map = { need_players: 'needPlayers', room_closed: 'err_room_closed', server_full: 'err_room_full' };
+  const key = map[code] || ('err_' + code);
+  const s = t(key);
+  return s !== key ? s : t('err_generic');
+}
+
+function resolveServerUrl() {
+  const typed = String(R.mpServerInput.value || '').trim();
+  return normalizeServerUrl(typed || defaultServerUrl());
+}
+
+function healthUrlFor(wsUrl) {
+  try {
+    const u = new URL(wsUrl);
+    u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+    const base = u.pathname.replace(/\/+ws\/?$/i, '').replace(/\/+$/, '');
+    u.pathname = base + '/health';
+    u.search = ''; u.hash = '';
+    return u.toString();
+  } catch (e) { return null; }
+}
+
+function setServerStatus(cls, text) {
+  R.mpServerStatus.className = 'server-status ' + cls;
+  const label = R.mpServerStatus.querySelector('span');
+  if (label) label.textContent = text; else R.mpServerStatus.textContent = text;
+}
+
+async function runServerCheck() {
+  const url = resolveServerUrl();
+  const seq = ++mp.checkSeq;
+  setServerStatus('checking', t('checkingServer'));
+  if (!url) { setServerStatus('offline', t('serverNotSet')); return false; }
+  const health = healthUrlFor(url);
+  if (!health) { setServerStatus('offline', t('err_bad_url')); return false; }
+  let ok = false;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const res = await fetch(health, { cache: 'no-store', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) { const j = await res.json(); ok = !!(j && j.ok); }
+  } catch (e) { ok = false; }
+  if (seq !== mp.checkSeq) return ok;
+  setServerStatus(ok ? 'online' : 'offline', ok ? t('serverStatusOnline') : t('serverStatusOffline'));
+  return ok;
+}
+
+function mpShowView(view) {
+  setHidden(R.mpConnect, view !== 'connect');
+  setHidden(R.mpConnecting, view !== 'connecting');
+  setHidden(R.mpLobby, view !== 'lobby');
+}
+
+function mpLeaveRoom() {
+  clearTimeout(mp.actionTimer);
+  mp.actionTimer = 0;
+  if (netClient) {
+    try { netClient.send({ t: 'leave' }); } catch (e) { /* closing anyway */ }
+    netClient.close();
+    netClient = null;
+  }
+  mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false; mp.roundTime = TUNING.END_TIME;
+  mp.players = []; mp.playerMap = new Map(); mp.orbs = new Map();
+  mp.powerups = []; mp.meteors = []; mp.event = null; mp.snaps = []; mp.inputAcc = 0;
+  mp.autoJoin = null;
+  setMpError('', 'connect');
+  setMpError('', 'lobby');
+}
+
+function openMpModal(opts = {}) {
+  if (mode === 'solo') return;
+  mp.autoJoin = opts.autoJoin || null;
+  setHidden(R.menu, true);
+  setHidden(R.screenMp, false);
+  setAppScreen('mp');
+  mpShowView('connect');
+  setMpError('', 'connect');
+  setMpError('', 'lobby');
+  updateMpIdentity();
+  let prefill = profile.server || '';
+  try {
+    const u = new URLSearchParams(location.search);
+    if (u.get('server')) prefill = u.get('server');
+  } catch (e) { /* ignore */ }
+  if (!R.mpServerInput.value) R.mpServerInput.value = prefill;
+  if (mp.autoJoin) {
+    const code = mp.autoJoin;
+    mp.autoJoin = null;
+    runServerCheck().then((ok) => {
+      if (R.screenMp.classList.contains('hidden') || !R.mpLobby.classList.contains('hidden')) return;
+      if (netClient) return;
+      if (ok) mpConnect('join', code);
+      else setMpError(resolveServerUrl() ? t('err_server_unreachable') : t('serverNotSet'), 'connect');
+    });
+  } else {
+    runServerCheck();
+  }
+}
+
+async function mpConnect(kind, code) {
+  if (netClient) return;
+  const name = sanitizeName(profile.name) || t('guest');
+  const url = resolveServerUrl();
+  if (!url) { mpShowView('connect'); setMpError(t('serverNotSet'), 'connect'); return; }
+  setMpError('', 'connect');
+  mpShowView('connecting');
+  const client = new NetClient({
+    onWelcome: (msg) => {
+      if (client === netClient) {
+        mp.selfId = String(msg.id);
+        if (Number(msg.roundTime) > 0) mp.roundTime = Number(msg.roundTime);
+      }
+    },
+    onRoom: (room) => { if (client === netClient) onMpRoom(room); },
+    onSnap: (snap) => { if (client === netClient) onMpSnap(snap); },
+    onRoundEnd: (msg) => { if (client === netClient) onMpRoundEnd(msg); },
+    onError: (errCode) => { if (client === netClient) onMpError(errCode); },
+    onClose: (reason) => { if (client === netClient) onMpClose(reason); },
+  });
+  netClient = client;
+  try {
+    await client.connect(url, 9000);
+  } catch (err) {
+    if (netClient === client) { netClient = null; client.close(); }
+    mpShowView('connect');
+    setMpError(t('err_server_unreachable'), 'connect');
+    return;
+  }
+  if (client !== netClient) return;
+  mp.serverUrl = url;
+  mp.localName = name;
+  const typed = String(R.mpServerInput.value || '').trim();
+  if (typed !== (profile.server || '')) { profile.server = typed; saveProfile(); }
+  clearTimeout(mp.actionTimer);
+  mp.actionTimer = setTimeout(() => {
+    if (netClient !== client || mp.room) return;
+    netClient = null; client.close();
+    mpShowView('connect');
+    setMpError(t('err_server_unreachable'), 'connect');
+  }, 7000);
+  const sent = kind === 'create'
+    ? client.send({ t: 'create', name, country: profile.country })
+    : client.send({ t: 'join', code, name, country: profile.country });
+  if (!sent) {
+    clearTimeout(mp.actionTimer);
+    netClient = null; client.close();
+    mpShowView('connect');
+    setMpError(t('err_server_unreachable'), 'connect');
+  }
+}
+
+function mpCancelConnect() {
+  clearTimeout(mp.actionTimer);
+  if (netClient) { const c = netClient; netClient = null; c.close(); }
+  mp.room = null; mp.selfId = null;
+  mpShowView('connect');
+  runServerCheck();
+}
+
+function mpCreateRoom() {
+  if (netClient) return;
+  sfx.play('ui');
+  mpConnect('create', null);
+}
+
+function mpJoinByCode(raw) {
+  if (netClient) return;
+  const code = normalizeCode(raw);
+  if (!validRoomCode(code)) { setMpError(t('err_invalid_code'), 'connect'); return; }
+  setMpError('', 'connect');
+  sfx.play('ui');
+  mpConnect('join', code);
+}
+
+function onMpError(code) {
+  const text = errText(code);
+  if (!mp.room) {
+    clearTimeout(mp.actionTimer);
+    if (netClient) { const c = netClient; netClient = null; c.close(); }
+    mpShowView('connect');
+    setMpError(text, 'connect');
+    return;
+  }
+  if (mp.inGame) { toast(text); return; }
+  setMpError(text, 'lobby');
+  if (mp.room) renderLobby(mp.room);
+}
+
+function onMpClose(reason) {
+  const wasInGame = mp.inGame;
+  clearTimeout(mp.actionTimer);
+  netClient = null;
+  mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false;
+  mp.snaps = []; mp.players = []; mp.playerMap = new Map();
+  if (wasInGame) {
+    toMenu();
+    toast(t('err_connection_lost'), 3400);
+    return;
+  }
+  if (!R.screenMp.classList.contains('hidden') || !R.mpConnecting.classList.contains('hidden') || !R.screenResult.classList.contains('hidden')) {
+    paused = false;
+    hideResult();
+    setHidden(R.screenPause, true);
+    setHidden(R.screenResult, true);
+    setHidden(R.hud, true);
+    setHidden(R.touchControls, true);
+    setHidden(R.menu, true);
+    setHidden(R.screenMp, false);
+    setAppScreen('mp');
+    mode = 'attract';
+    mpShowView('connect');
+    setMpError(t('err_connection_lost'), 'connect');
+  }
+}
+
+function buildInviteLink(code) {
+  try {
+    const u = new URL(location.href);
+    u.search = ''; u.hash = '';
+    u.searchParams.set('room', code);
+    const srv = mp.serverUrl || resolveServerUrl();
+    if (srv) {
+      let sameHost = false;
+      try { sameHost = new URL(srv).host === location.host; } catch (e) { sameHost = false; }
+      if (!sameHost) u.searchParams.set('server', srv);
+    }
+    return u.toString();
+  } catch (e) { return code; }
+}
+
+function renderLobby(room) {
+  if (!room) return;
+  const me = room.hostId === mp.selfId;
+  setText(R.lobbyCode, room.code);
+  const invite = buildInviteLink(room.code);
+  R.lobbyInviteLink.value = invite;
+  R.lobbyInviteLink.title = invite;
+  const members = room.players || [];
+  setText(R.lobbyCount, String(members.length));
+  let html = '';
+  for (const m of members) {
+    const isHost = m.id === room.hostId;
+    const isMe = m.id === mp.selfId;
+    const cid = COUNTRY_MAP[m.country] ? m.country : 'sy';
+    html += `<li class="lobby-player${isHost ? ' host' : ''}">` +
+      `<img src="${flagPath(cid)}" alt="" draggable="false">` +
+      `<span class="lp-name">${esc(m.name)}</span>` +
+      (isHost ? `<span class="host-pill">${esc(t('hostLabel'))}</span>` : '') +
+      (isMe ? `<span class="you-pill">${esc(t('you'))}</span>` : '') + `</li>`;
+  }
+  R.lobbyPlayers.innerHTML = html || `<li class="lobby-empty">${esc(t('wait'))}</li>`;
+  R.lobbyBots.checked = !!room.bots;
+  R.lobbyBots.disabled = !me;
+  R.lobbyBotsWrap.classList.toggle('disabled', !me);
+  const humans = members.length;
+  const bots = room.bots ? Math.max(0, (room.targetTotal || NET.TARGET_TOTAL) - humans) : 0;
+  const total = humans + bots;
+  const botsTxt = room.bots ? t('lobbyBotsCount', { n: bots }) : t('lobbyBotsOff');
+  setText(R.lobbyRoleHint, `${me ? t('lobbyHost') : t('lobbyWaiting')} ${botsTxt}`);
+  R.btnStartMatch.disabled = !me || total < 2;
+  R.btnStartMatch.title = (me && total < 2) ? t('needPlayers') : '';
+}
+
+function onMpRoom(room) {
+  clearTimeout(mp.actionTimer);
+  mp.room = room;
+  if (Number(room.roundTime) > 0) mp.roundTime = Number(room.roundTime);
+  if (room.state !== 'lobby') return; // playing/ended updates are carried by snapshots & roundEnd
+  // Entering the lobby for the first time, or coming back from a finished round.
+  if (mode === 'mp' || mp.inGame || !R.screenResult.classList.contains('hidden')) {
+    hideResult();
+    paused = false;
+    setHidden(R.screenPause, true);
+    setHidden(R.screenResult, true);
+    setHidden(R.hud, true);
+    setHidden(R.touchControls, true);
+    setHidden(R.spectate, true);
+    mode = 'attract';
+    mp.inGame = false; mp.ended = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
+    mp.orbs = new Map(); mp.powerups = []; mp.meteors = []; mp.event = null;
+    resetHudCache();
+    lastTwistId = null;
+    if (!attractSim || attractSim.state === 'ended') newAttractSim(); else renderer.reset(attractSim.seed);
+  }
+  setHidden(R.modalHowto, true);
+  setHidden(R.menu, true);
+  setHidden(R.screenMp, false);
+  setAppScreen('mp');
+  mpShowView('lobby');
+  setMpError('', 'lobby');
+  setMpError('', 'connect');
+  updateMpIdentity();
+  renderLobby(room);
+}
+
+/* -------------------------------------------------------- snapshots / round */
+function applyFullSnap(full, now) {
+  mp.seed = full.seed || 1;
+  mp.twistId = full.twistId || 'energyRush';
+  mp.state = full.state || 'playing';
+  mp.time = full.time || 0;
+  mp.radius = full.radius || TUNING.START_RADIUS;
+  const players = (full.players || []).map((a) => decodePlayer(a));
+  mp.players = players;
+  mp.playerMap = new Map(players.map((p) => [String(p.id), p]));
+  mp.orbs = new Map();
+  for (const a of full.orbs || []) { const o = decodeOrb(a); o.lifeAt = now; mp.orbs.set(o.id, o); }
+  mp.powerups = full.powerups || [];
+  mp.meteors = full.meteors || [];
+  mp.event = full.event || null;
+  const byId = new Map(players.map((p) => [String(p.id), p]));
+  mp.snaps = [{ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId }];
+}
+
+function enterMpGame() {
+  mode = 'mp';
+  mp.inGame = true; mp.ended = false; paused = false; mp.inputAcc = 1;
+  clearInputs();
+  hideResult();
+  hideAllOverlays();
+  renderer.reset(mp.seed, true);
+  resetHudCache();
+  setTwistPill(mp.twistId);
+  setAppScreen('game');
+  setHidden(R.menu, true);
+  setHidden(R.hud, false);
+  setHidden(R.touchControls, !IS_TOUCH);
+  showHint();
+  sfx.play('start');
+}
+
+function processMpEvents(ev) {
+  decorateEvents(ev);
+  renderer.handleEvents(ev, mp.selfId, sfx);
+  handleGameEvents(
+    ev, mp.selfId,
+    (id) => mp.playerMap.get(String(id)) || null,
+    () => mp.playerMap.get(String(mp.selfId)) || null
+  );
+}
+
+function onMpSnap(msg) {
+  const now = performance.now();
+  if (msg.full) {
+    applyFullSnap(msg, now);
+    enterMpGame();
+    if (msg.ev && msg.ev.length) processMpEvents(msg.ev);
+    return;
+  }
+  if (!mp.inGame) return;
+  const players = (msg.players || []).map((a) => decodePlayer(a));
+  mp.players = players;
+  mp.playerMap = new Map(players.map((p) => [String(p.id), p]));
+  mp.time = msg.time || 0;
+  mp.radius = msg.radius || mp.radius;
+  mp.state = msg.state || 'playing';
+  if (msg.orbsU) for (const a of msg.orbsU) { const o = decodeOrb(a); o.lifeAt = now; mp.orbs.set(o.id, o); }
+  if (msg.orbsR) for (const id of msg.orbsR) mp.orbs.delete(id);
+  if (msg.powerups) mp.powerups = msg.powerups;
+  if (msg.meteors) mp.meteors = msg.meteors;
+  if ('event' in msg) mp.event = msg.event || null;
+  const byId = new Map(players.map((p) => [String(p.id), p]));
+  mp.snaps.push({ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId });
+  if (mp.snaps.length > 24) mp.snaps.splice(0, mp.snaps.length - 24);
+  if (msg.ev && msg.ev.length) processMpEvents(msg.ev);
+}
+
+function buildMpScene(now) {
+  const snaps = mp.snaps;
+  let scenePlayers = mp.players, time = mp.time, radius = mp.radius, state = mp.state;
+  let newestAt = now;
+  if (snaps.length) {
+    const first = snaps[0].recvAt, last = snaps[snaps.length - 1].recvAt;
+    newestAt = last;
+    const rt = clamp(now - NET.INTERP_MS, first, last);
+    let ia = 0;
+    for (let i = 0; i < snaps.length; i++) { if (snaps[i].recvAt <= rt) ia = i; else break; }
+    const a = snaps[ia];
+    const b = snaps[Math.min(snaps.length - 1, ia + 1)];
+    const alpha = b.recvAt > a.recvAt ? clamp((rt - a.recvAt) / (b.recvAt - a.recvAt), 0, 1) : 1;
+    time = lerp(a.time, b.time, alpha);
+    radius = lerp(a.radius, b.radius, alpha);
+    state = b.state || state;
+    scenePlayers = b.players.map((p) => {
+      const pa = a.byId.get(String(p.id));
+      if (!pa || pa === p) return p;
+      return { ...p, x: lerp(pa.x, p.x, alpha), y: lerp(pa.y, p.y, alpha) };
+    });
+  }
+  const elapsed = state === 'playing' ? clamp((now - newestAt) / 1000, 0, 0.25) : 0;
+  const orbs = [];
+  for (const o of mp.orbs.values()) {
+    if (o.temp) {
+      const life = (o.life || 0) - (now - (o.lifeAt || now)) / 1000;
+      if (life <= -0.05) continue;
+      o.life = Math.max(0.01, life);
+    }
+    orbs.push(o);
+  }
+  let event = mp.event;
+  let powerups = mp.powerups;
+  let meteors = mp.meteors;
+  if (elapsed > 0) {
+    if (event) { event = { ...event, t: (event.t || 0) + elapsed }; }
+    powerups = mp.powerups.map((pw) => ({ ...pw, ttl: Math.max(0, (pw.ttl || 0) - elapsed) }));
+    meteors = mp.meteors.map((m) => (m.hit ? m : { ...m, timer: Math.max(0, (m.timer || 0) - elapsed) }));
+  }
+  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event };
+}
+
+function updateMp(dt) {
+  if (!mp.inGame) return;
+  const now = performance.now();
+  const scene = buildMpScene(now);
+  renderer.stepFx(dt);
+  renderer.render(scene, { attract: false }, dt);
+  const selfScene = scene.players.find((p) => String(p.id) === String(mp.selfId)) || null;
+  if (selfScene || mp.players.length) {
+    paintHud({
+      self: selfScene,
+      ranked: rankPlayers(scene.players),
+      alive: scene.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0),
+      timeLeft: Math.max(0, (mp.roundTime || TUNING.END_TIME) - scene.time),
+      twistId: mp.twistId, event: scene.event, radius: scene.radius,
+    });
+  }
+  if (!netClient || !netClient.connected) return;
+  if (paused || mp.ended || scene.state !== 'playing' || !selfScene || !selfScene.alive) { mp.inputAcc = 0; dashQueued = false; shieldQueued = false; return; }
+  mp.inputAcc = (mp.inputAcc || 0) + dt;
+  if (mp.inputAcc >= 0.022 || dashQueued || shieldQueued) {
+    const v = getMoveVector(worldToScreen(selfScene.x, selfScene.y));
+    netClient.send({
+      t: 'input',
+      x: Math.round(v.x * 1000) / 1000, y: Math.round(v.y * 1000) / 1000,
+      dash: dashQueued, shield: shieldQueued,
+    });
+    dashQueued = false; shieldQueued = false; mp.inputAcc = 0;
+  }
+}
+
+function onMpRoundEnd(msg) {
+  if (!mp.inGame) return;
+  mp.ended = true;
+  paused = false;
+  clearInputs();
+  const players = (msg.players || []).slice().sort((a, b) => (a.place || 999) - (b.place || 999));
+  const me = players.find((p) => String(p.id) === String(mp.selfId));
+  const winner = players.find((p) => String(p.id) === String(msg.winnerId)) || players[0];
+  if (!me) { toMenu(); toast(t('err_room_closed'), 3000); return; }
+  const prevBestEnergy = profile.stats.bestEnergy || 0;
+  const peak = Math.max(me.maxEnergy || 0, me.energy || 0);
+  const newBest = peak > prevBestEnergy + 0.5;
+  profile.stats.bestEnergy = Math.max(prevBestEnergy, Math.round(peak));
+  profile.stats.matches++;
+  if ((me.place || 0) === 1) profile.stats.wins++;
+  if (!profile.stats.best || me.place < profile.stats.best) profile.stats.best = me.place;
+  saveProfile();
+  renderRecord();
+  sfx.play((me.place || 0) === 1 ? 'win' : 'lose');
+  showResult({
+    mode: 'mp', place: me.place || players.length, total: players.length, reason: msg.reason || 'time',
+    winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : 'sy',
+    twistId: msg.twistId || mp.twistId, self: me, newBest, roomWins: msg.roomWins || [],
+  });
+}
+
+function mpCloseModal() {
+  clearTimeout(mp.checkTimer);
+  sfx.play('back');
+  toMenu();
+}
+
+function mpStartMatch() {
+  if (!netClient || !mp.room) return;
+  if (mp.room.hostId !== mp.selfId) { setMpError(t('err_not_host'), 'lobby'); return; }
+  const humans = (mp.room.players || []).length;
+  const total = humans + (mp.room.bots ? Math.max(0, mp.room.targetTotal - humans) : 0);
+  if (total < 2) { setMpError(t('needPlayers'), 'lobby'); return; }
+  setMpError('', 'lobby');
+  R.btnStartMatch.disabled = true;
+  sfx.play('ui');
+  if (!netClient.send({ t: 'start' })) { renderLobby(mp.room); setMpError(t('err_generic'), 'lobby'); }
+}
+
+async function copyText(text, okMsg) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); ok = true; }
+  } catch (e) { ok = false; }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch (e) { ok = false; }
+  }
+  toast(ok ? okMsg : t('copyFailed'), ok ? 1700 : 2800);
+  if (ok) sfx.play('ui');
+}
+
+/* ----------------------------------------------------------- UI bindings */
+function on(node, event, fn, opts) { if (node) node.addEventListener(event, fn, opts); }
+function closeHowto() { setHidden(R.modalHowto, true); sfx.play('back'); }
+
+function selectCountry(id) {
+  if (!COUNTRY_MAP[id] || profile.country === id) return;
+  profile.country = id;
+  saveProfile();
+  sfx.play('ui');
+  R.countryGrid.querySelectorAll('.country-item').forEach((el) => {
+    const active = el.getAttribute('data-country') === id;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  R.selFlag.src = flagPath(id);
+  setText(R.selCountryName, countryName(id, lang));
+  updateMpIdentity();
+}
+
+function bindUi() {
+  on(R.btnLang, 'click', () => toggleLang());
+  on(R.btnSound, 'click', () => toggleSound());
+  on(R.btnFullscreen, 'click', () => { sfx.play('ui'); toggleFullscreen(); });
+  on(document, 'fullscreenchange', updateFullscreenUi);
+  on(document, 'webkitfullscreenchange', updateFullscreenUi);
+
+  on(R.btnHowtoTop, 'click', () => { sfx.play('ui'); setHidden(R.modalHowto, false); });
+  on(R.modalHowto, 'click', (e) => { if (e.target === R.modalHowto) closeHowto(); });
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    on(btn, 'click', () => {
+      const id = btn.getAttribute('data-close');
+      if (id === 'modal-howto') closeHowto();
+      else if (id === 'screen-mp') mpCloseModal();
+    });
+  });
+
+  /* main menu */
+  on(R.nameInput, 'input', () => {
+    const clean = sanitizeName(R.nameInput.value);
+    if (profile.name !== clean) { profile.name = clean; saveProfile(); updateMpIdentity(); }
+  });
+  on(R.nameInput, 'change', () => { R.nameInput.value = profile.name; });
+  on(R.nameInput, 'keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); R.nameInput.blur(); startSolo(); }
+  });
+  on(R.countrySearch, 'input', renderCountryGrid);
+  on(R.countryGrid, 'click', (e) => {
+    const item = e.target.closest ? e.target.closest('.country-item') : null;
+    if (item) selectCountry(item.getAttribute('data-country'));
+  });
+  on(R.diffRow, 'click', (e) => {
+    const btn = e.target.closest ? e.target.closest('.diff-btn') : null;
+    if (!btn) return;
+    const key = btn.getAttribute('data-diff');
+    if (!DIFFICULTY[key] || profile.difficulty === key) return;
+    profile.difficulty = key;
+    saveProfile();
+    sfx.play('ui');
+    renderDifficulty();
+  });
+  on(R.btnSolo, 'click', () => { if (sfx) sfx.unlock(); startSolo(); });
+  on(R.btnFriends, 'click', () => { sfx.play('ui'); openMpModal(); });
+
+  /* pause overlay */
+  on(R.btnPause, 'click', (e) => { e.stopPropagation(); togglePause(); });
+  on(R.btnResume, 'click', resumeFromPause);
+  on(R.btnPauseRestart, 'click', () => { paused = false; setHidden(R.screenPause, true); sfx.play('ui'); startSolo(); });
+  on(R.btnPauseSound, 'click', toggleSound);
+  on(R.btnPauseLang, 'click', toggleLang);
+  on(R.btnPauseQuit, 'click', () => { sfx.play('back'); toMenu(); });
+
+  /* result overlay */
+  on(R.btnAgain, 'click', onResultAgain);
+  on(R.btnResultMenu, 'click', onResultMenu);
+  on(R.btnResultLobby, 'click', onResultLobby);
+
+  /* multiplayer modal */
+  on(R.btnCreateRoom, 'click', mpCreateRoom);
+  on(R.btnJoinRoom, 'click', () => mpJoinByCode(R.mpCodeInput.value));
+  on(R.mpCodeInput, 'input', () => {
+    const v = normalizeCode(R.mpCodeInput.value);
+    if (R.mpCodeInput.value !== v) R.mpCodeInput.value = v;
+  });
+  on(R.mpCodeInput, 'keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); mpJoinByCode(R.mpCodeInput.value); }
+  });
+  on(R.btnMpCancel, 'click', mpCancelConnect);
+  on(R.screenMp, 'click', (e) => { if (e.target === R.screenMp) mpCloseModal(); });
+  on(R.mpServerInput, 'input', () => {
+    clearTimeout(mp.checkTimer);
+    mp.checkTimer = setTimeout(() => {
+      profile.server = String(R.mpServerInput.value || '').trim();
+      saveProfile();
+      runServerCheck();
+    }, 520);
+  });
+  on(R.mpServerInput, 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runServerCheck(); } });
+  on(R.lobbyBots, 'change', () => {
+    if (!netClient || !mp.room) return;
+    if (mp.room.hostId !== mp.selfId) { renderLobby(mp.room); return; }
+    sfx.play('ui');
+    netClient.send({ t: 'setBots', on: R.lobbyBots.checked });
+  });
+  on(R.btnStartMatch, 'click', mpStartMatch);
+  on(R.btnLeaveRoom, 'click', () => { sfx.play('back'); toMenu(); });
+  on(R.btnCopyCode, 'click', () => { if (mp.room) copyText(mp.room.code, t('copied')); });
+  on(R.btnCopyLink, 'click', () => { if (mp.room) copyText(buildInviteLink(mp.room.code), t('copied')); });
+  on(R.lobbyInviteLink, 'focus', () => { try { R.lobbyInviteLink.select(); } catch (e) { /* ignore */ } });
+}
+
+/* ------------------------------------------------------- controls (input) */
+let joyPid = null;
+function updateJoyFromEvent(e) {
+  const rect = R.joystick.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+  let dx = e.clientX - cx, dy = e.clientY - cy;
+  const maxR = Math.max(24, rect.width * 0.36);
+  const d = Math.hypot(dx, dy);
+  if (d > maxR) { dx = (dx / d) * maxR; dy = (dy / d) * maxR; }
+  joy.x = dx / maxR; joy.y = dy / maxR;
+  R.joystickKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+}
+
+function bindActionButton(btn, onDown) {
+  if (!btn) return;
+  on(btn, 'pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    btn.classList.add('pressed');
+    try { btn.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    onDown();
+  });
+  const up = () => btn.classList.remove('pressed');
+  on(btn, 'pointerup', up); on(btn, 'pointercancel', up); on(btn, 'lostpointercapture', up);
+  on(btn, 'contextmenu', (e) => e.preventDefault());
+}
+
+function onKeyDown(e) {
+  if (!R.modalHowto.classList.contains('hidden')) {
+    if (e.code === 'Escape') { closeHowto(); e.preventDefault(); }
+    return;
+  }
+  if (!R.screenMp.classList.contains('hidden')) {
+    if (e.code === 'Escape') {
+      if (!R.mpConnecting.classList.contains('hidden')) mpCancelConnect(); else mpCloseModal();
+      e.preventDefault();
+    }
+    return;
+  }
+  if (e.code === 'Escape' || e.code === 'KeyP') {
+    if (paused) { resumeFromPause(); e.preventDefault(); return; }
+    if (canControl()) { togglePause(); e.preventDefault(); return; }
+  }
+  const tag = e.target && e.target.tagName;
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (typing || paused || !canControl()) return;
+  if (MOVE_CODES[e.code]) { keys.add(e.code); e.preventDefault(); return; }
+  if (e.code === 'Space') { if (!e.repeat) dashQueued = true; e.preventDefault(); return; }
+  if (e.code === 'KeyE' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+    if (!e.repeat) shieldQueued = true;
+    e.preventDefault();
+  }
+}
+
+function bindControls() {
+  on(window, 'pointermove', (e) => {
+    if (e.pointerType === 'mouse' || !e.pointerType) { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; }
+  }, { passive: true });
+  on(R.canvas, 'pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (canControl()) dashQueued = true;
+  });
+  on(R.canvas, 'contextmenu', (e) => e.preventDefault());
+
+  on(window, 'keydown', onKeyDown);
+  on(window, 'keyup', (e) => { keys.delete(e.code); });
+  on(window, 'blur', () => { keys.clear(); resetJoystick(); });
+
+  on(R.joystick, 'pointerdown', (e) => {
+    if (paused) return;
+    e.preventDefault(); e.stopPropagation();
+    joy.active = true; joy.id = e.pointerId; joyPid = e.pointerId;
+    try { R.joystick.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    updateJoyFromEvent(e);
+  });
+  on(R.joystick, 'pointermove', (e) => {
+    if (!joy.active || e.pointerId !== joyPid) return;
+    e.preventDefault();
+    updateJoyFromEvent(e);
+  });
+  const endJoy = (e) => {
+    if (e && joyPid != null && e.pointerId !== joyPid) return;
+    joyPid = null;
+    resetJoystick();
+  };
+  on(R.joystick, 'pointerup', endJoy);
+  on(R.joystick, 'pointercancel', endJoy);
+  on(R.joystick, 'lostpointercapture', endJoy);
+  on(R.joystick, 'contextmenu', (e) => e.preventDefault());
+
+  bindActionButton(R.touchDash, () => { if (canControl()) dashQueued = true; });
+  bindActionButton(R.touchShield, () => { if (canControl()) shieldQueued = true; });
+}
+
+function bindAudioUnlock() {
+  const unlock = () => { if (sfx) sfx.unlock(); };
+  on(window, 'pointerdown', unlock, { passive: true });
+  on(window, 'keydown', unlock, { passive: true });
+  on(window, 'touchstart', unlock, { passive: true });
+}
+
+/* ------------------------------------------------------------------- loop */
+let lastFrame = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!renderer) return;
+  if (!lastFrame) lastFrame = now;
+  let dt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  if (!(dt > 0)) dt = 0;
+  if (dt > 0.1) dt = 0.1;
+
+  if (mode === 'attract') {
+    updateAttract(dt);
+  } else if (mode === 'solo') {
+    if (sim) {
+      if (!paused && sim.state === 'playing') updateSolo(dt);
+      const adt = paused ? 0 : dt;
+      renderer.stepFx(adt);
+      renderer.render(sim, { attract: false }, adt);
+      if (!paused && sim.state === 'playing') paintSoloHud();
+    }
+  } else if (mode === 'mp') {
+    updateMp(dt);
+  }
+}
+
+/* -------------------------------------------------------------------- boot */
+async function boot() {
+  profile = loadProfile();
+  IS_TOUCH = detectTouch();
+  if (IS_TOUCH) R.app.classList.add('touch');
+  sfx = new Sfx();
+  renderer = new Renderer(R.canvas);
+  bindUi();
+  bindControls();
+  bindAudioUnlock();
+
+  R.loadingText.textContent = makeT(profile.lang)('loadingFlags');
+  setHidden(R.loading, false);
+  await loadFlags();
+  setHidden(R.loading, true);
+
+  R.nameInput.value = profile.name;
+  mpShowView('connect');
+  applyLang(profile.lang, true);
+  newAttractSim();
+  requestAnimationFrame(frame);
+
+  // Invite links: ?room=CODE (and optionally &server=wss://…)
+  let auto = null;
+  try {
+    const p = new URLSearchParams(location.search);
+    const code = normalizeCode(p.get('room'));
+    if (validRoomCode(code)) auto = code;
+  } catch (e) { auto = null; }
+  if (auto) openMpModal({ autoJoin: auto });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { clearInputs(); keys.clear(); lastFrame = 0; }
+  });
+}
+
+boot().catch((err) => {
+  console.error('NATIONS.IO failed to start:', err);
+  if (R.loadingText) R.loadingText.textContent = String((err && err.message) || err);
+});

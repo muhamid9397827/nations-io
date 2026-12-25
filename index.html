@@ -1,1 +1,372 @@
-<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NATIONS.IO</title><link rel="stylesheet" href="style.css"></head><body><main><header><h1>NATIONS.IO</h1><select id="nation"></select><button id="start">ابدأ الجولة</button></header><div id="stats"></div><canvas id="arena" width="960" height="640"></canvas><footer><button id="dash">⚡ اندفاع</button><button id="shield">درع</button><span>الماوس أو اللمس للحركة • Space للهجوم • E للدرع</span></footer><p id="status"></p></main><script src="game.js"></script></body></html>
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070c18">
+  <meta name="description" content="NATIONS.IO — a fast flag arena game. Collect energy, dash, steal, shield and outlast the shrinking ring.">
+  <title>NATIONS.IO — Flag Arena</title>
+  <link rel="icon" type="image/svg+xml" href="flags/sy.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" class="app">
+  <canvas id="arena" aria-label="NATIONS.IO arena"></canvas>
+  <div class="canvas-shade" aria-hidden="true"></div>
+
+  <!-- ===================== IN-GAME HUD ===================== -->
+  <div id="hud" class="hud hidden" aria-live="off">
+    <div class="hud-top">
+      <div class="player-card glass">
+        <div class="pc-flag"><img id="hud-flag" alt="" draggable="false"></div>
+        <div class="pc-main">
+          <div class="pc-name-row">
+            <strong id="hud-name">—</strong>
+            <span id="hud-you" class="you-tag" data-i18n="you">أنت</span>
+          </div>
+          <div class="energy-bar" id="hud-energy-bar">
+            <div id="hud-energy-fill" class="energy-fill"></div>
+            <span id="hud-energy-text">44</span>
+          </div>
+          <div class="pc-sub">
+            <span id="hud-rank">#1</span>
+            <span id="hud-kills">0</span>
+            <span id="hud-extra"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div class="round-bar glass">
+          <button id="btn-pause" class="mini-icon-btn" data-i18n-title="paused" aria-label="Pause">
+            <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+          </button>
+          <span id="hud-time" class="hud-time">2:52</span>
+          <span class="v-divider"></span>
+          <span id="hud-alive" class="hud-alive">12</span>
+        </div>
+        <div id="hud-twist" class="twist-pill glass"></div>
+        <div id="event-banner" class="event-banner hidden">
+          <span id="event-tag" class="event-tag"></span>
+          <strong id="event-title"></strong>
+          <span id="event-desc"></span>
+          <i id="event-progress" class="event-progress"></i>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="leaderboard glass">
+          <div class="lb-title">
+            <svg viewBox="0 0 24 24"><path d="M5 21V9h4v12H5zm5 0V3h4v18h-4zm5 0v-8h4v8h-4z"/></svg>
+            <span data-i18n="leaderboard">المتصدرون</span>
+          </div>
+          <ol id="lb-list"></ol>
+        </div>
+      </div>
+    </div>
+
+    <div id="power-chips" class="power-chips"></div>
+    <div id="kill-feed" class="kill-feed"></div>
+    <div id="spectate-banner" class="spectate-banner hidden" data-i18n="spectating">تشاهد الآن — انتظر نهاية الجولة</div>
+    <div id="hud-hint" class="hud-hint glass" data-i18n="hintDesktop"></div>
+  </div>
+
+  <!-- ===================== TOUCH CONTROLS ===================== -->
+  <div id="touch-controls" class="touch-controls hidden">
+    <div id="joystick" class="joystick" aria-hidden="true">
+      <div class="joystick-base"></div>
+      <div id="joystick-knob" class="joystick-knob"></div>
+    </div>
+    <div class="action-buttons">
+      <button id="touch-shield" class="action-btn shield-btn" type="button">
+        <svg viewBox="0 0 24 24"><path d="M12 2L4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3z"/></svg>
+        <span class="action-label" data-i18n="shield">درع</span>
+        <i class="ring" id="touch-shield-ring"></i>
+      </button>
+      <button id="touch-dash" class="action-btn dash-btn" type="button">
+        <svg viewBox="0 0 24 24"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg>
+        <span class="action-label" data-i18n="dash">اندفاع</span>
+        <i class="ring" id="touch-dash-ring"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- ===================== MAIN MENU ===================== -->
+  <section id="menu" class="screen menu-screen">
+    <div class="menu-wrap">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">
+            <img src="flags/sy.svg" alt="" draggable="false">
+          </div>
+          <div class="brand-logo">NATIONS<span>.IO</span></div>
+        </div>
+        <div class="top-actions">
+          <button id="btn-lang" class="pill-btn glass" title="Language">
+            <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm6.9 6h-2.95a15.6 15.6 0 00-1.4-3.6A8.03 8.03 0 0118.9 8zM12 4.04c.83 1.2 1.48 2.5 1.9 3.96h-3.8c.42-1.46 1.07-2.76 1.9-3.96zM4.26 14a8.1 8.1 0 010-4h3.38a16.5 16.5 0 000 4H4.26zm.84 2h2.95c.32 1.25.79 2.45 1.4 3.6A7.99 7.99 0 015.1 16zm2.95-8H5.1a7.99 7.99 0 014.35-3.6A15.6 15.6 0 008.05 8zM12 19.96A13.9 13.9 0 0110.1 16h3.8c-.42 1.46-1.07 2.76-1.9 3.96zM14.34 14H9.66a14.4 14.4 0 010-4h4.68a14.4 14.4 0 010 4zm.7 5.6c.61-1.15 1.08-2.35 1.4-3.6h2.95a7.99 7.99 0 01-4.35 3.6zM16.36 14a16.5 16.5 0 000-4h3.38a8.1 8.1 0 010 4h-3.38z"/></svg>
+            <span id="lang-label">EN</span>
+          </button>
+          <button id="btn-sound" class="icon-btn glass" data-i18n-title="sound">
+            <svg class="ic-sound-on" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0014 8v8a4.5 4.5 0 002.5-4zM14 3.23v2.06a7 7 0 010 13.42v2.06a9 9 0 000-17.54z"/></svg>
+            <svg class="ic-sound-off" viewBox="0 0 24 24"><path d="M16.5 12A4.5 4.5 0 0014 8v2.18l2.45 2.45c.03-.2.05-.41.05-.63zM19 12c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0021 12a9 9 0 00-7-8.77v2.06A7 7 0 0119 12zM4.27 3L3 4.27l2.73 2.73H3v6h4l5 5v-8.73l4.25 4.25a4.46 4.46 0 01-2.25 1.04v2.06a6.98 6.98 0 003.75-1.56L19.73 21 21 19.73 4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+          </button>
+          <button id="btn-fullscreen" class="icon-btn glass" data-i18n-title="fullscreen">
+            <svg viewBox="0 0 24 24"><path d="M5 5h5V3H3v7h2V5zm9-2v2h5v5h2V3h-7zm5 16h-5v2h7v-7h-2v5zM5 14H3v7h7v-2H5v-5z"/></svg>
+          </button>
+          <button id="btn-howto-top" class="icon-btn glass" data-i18n-title="howTo">
+            <svg viewBox="0 0 24 24"><path d="M11 18h2v-2h-2v2zm1-16a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm0-14a4 4 0 00-4 4h2a2 2 0 114 0c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5a4 4 0 00-4-4z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="hero">
+        <div class="hero-eyebrow" data-i18n="brandTag">ساحة الأعلام</div>
+        <h1 data-i18n="heroTitle">ارفع علمك. اسرق الطاقة. احكم الحلبة.</h1>
+        <p data-i18n="heroSub">ساحة معركة سريعة تجمع دول العالم. اندفع عبر الخصوم، اسرق طاقتهم، فعّل الدرع في اللحظة المناسبة، واصمد داخل الحلبة المتقلصة.</p>
+      </div>
+
+      <div class="menu-card glass-strong">
+        <div class="menu-col config-col">
+          <label class="field-label" for="name-input" data-i18n="yourName">اسمك</label>
+          <input id="name-input" class="text-input" type="text" maxlength="14" autocomplete="off" spellcheck="false" data-i18n-placeholder="namePlaceholder" placeholder="أدخل اسم اللاعب">
+
+          <label class="field-label" data-i18n="chooseCountry">اختر علمك</label>
+          <div class="selected-country" id="selected-country">
+            <div class="sel-flag-wrap"><img id="sel-flag" src="flags/sy.svg" alt="" draggable="false"></div>
+            <div class="sel-meta">
+              <span class="sel-kicker" data-i18n="featured">العلم المميز</span>
+              <strong id="sel-country-name">سوريا</strong>
+            </div>
+          </div>
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.49 4.49 0 019.5 14z"/></svg>
+            <input id="country-search" class="search-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="searchCountry" placeholder="ابحث عن دولة…">
+          </div>
+          <div id="country-grid" class="country-grid" role="listbox" aria-label="Countries"></div>
+
+          <label class="field-label" data-i18n="difficulty">مستوى الصعوبة</label>
+          <div id="diff-row" class="diff-row" role="radiogroup"></div>
+          <p id="diff-desc" class="diff-desc"></p>
+        </div>
+
+        <div class="menu-col modes-col">
+          <button id="btn-solo" class="mode-card solo" type="button">
+            <span class="mode-icon">
+              <svg viewBox="0 0 24 24"><path d="M6.9 3.3l3.2 3.2-2.7 2.7-3.2-3.2A9.04 9.04 0 003 9.6l2.9 2.9-1.9 1.9c-.8-.72-1.45-1.58-1.9-2.55v4.36l.95.95 2.05-2.05 1.9 1.9-2.05 2.05.95.95h4.36a6.86 6.86 0 01-2.55-1.9l1.9-1.9 2.9 2.9a9.04 9.04 0 003.6-1.25l-3.2-3.2 2.7-2.7 3.2 3.2c.36-1.1.6-2.25.7-3.45l-2.9-2.9 1.9-1.9c.8.72 1.45 1.58 1.9 2.55V5.24l-.95-.95-2.05 2.05-1.9-1.9 2.05-2.05-.95-.95h-4.36c.97.45 1.83 1.1 2.55 1.9l-1.9 1.9-2.9-2.9c-1.2.1-2.35.34-3.45.7z" opacity=".2"/><path d="M14.5 2.5l7 7-2.1 2.1-2.2-2.2-1.4 1.4 2.2 2.2-1.4 1.4-2.2-2.2-1.4 1.4 2.2 2.2-1.4 1.4-2.2-2.2-1.4 1.4 2.2 2.2-2.1 2.1-7-7L14.5 2.5zm0 2.8L6.7 13.1l1.4 1.4 7.8-7.8-1.4-1.4zM4.2 16.4l3.4 3.4-1.2 1.2c-.9.9-2.4.9-3.4 0s-.9-2.4 0-3.4l1.2-1.2z"/></svg>
+            </span>
+            <span class="mode-text">
+              <strong data-i18n="soloTitle">ساحة فردية</strong>
+              <small data-i18n="soloDesc">واجه 11–18 علمًا آليًا في حلبات متغيرة ودورات وقدرات وأحداث مباشرة.</small>
+            </span>
+            <span class="mode-arrow"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L13.2 12 8.6 7.4 10 6l6 6-6 6z"/></svg></span>
+          </button>
+
+          <button id="btn-friends" class="mode-card friends" type="button">
+            <span class="mode-icon">
+              <svg viewBox="0 0 24 24"><path d="M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
+            </span>
+            <span class="mode-text">
+              <strong data-i18n="friendsTitle">العب مع أصدقائك</strong>
+              <small data-i18n="friendsDesc">أنشئ غرفة خاصة، شارك الرابط، وتنافسوا في الوقت الحقيقي.</small>
+            </span>
+            <span class="mode-arrow"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L13.2 12 8.6 7.4 10 6l6 6-6 6z"/></svg></span>
+          </button>
+
+          <div class="record-strip glass">
+            <div class="record-item"><span class="record-num" id="rec-wins">0</span><span class="record-label" data-i18n="wins">انتصارات</span></div>
+            <div class="record-item"><span class="record-num" id="rec-best">—</span><span class="record-label" data-i18n="bestPlace">أفضل مركز</span></div>
+            <div class="record-item"><span class="record-num" id="rec-matches">0</span><span class="record-label" data-i18n="matches">جولات</span></div>
+          </div>
+
+          <div class="menu-features">
+            <span class="feature-chip"><b>47</b> flags</span>
+            <span class="feature-chip"><b>7</b> twists</span>
+            <span class="feature-chip"><b>4</b> events</span>
+            <span class="feature-chip"><b>4</b> difficulties</span>
+          </div>
+        </div>
+      </div>
+
+      <footer class="menu-footer">
+        <span>© NATIONS.IO</span>
+        <span class="footer-sep">•</span>
+        <span data-i18n="localSaved">محفوظ على هذا الجهاز</span>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ===================== HOW TO PLAY MODAL ===================== -->
+  <div id="modal-howto" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass-strong howto-card">
+      <button class="modal-close icon-btn" data-close="modal-howto" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M18.3 5.7L12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+      </button>
+      <h2 class="modal-title" data-i18n="howTitle">طريقة اللعب</h2>
+      <div class="howto-grid">
+        <div class="howto-step"><span class="howto-num">1</span><div><strong data-i18n="how1Title">اجمع الطاقة</strong><p data-i18n="how1">مرّر فوق الكريات المتوهجة لشحن علمك. الكريات الذهبية تساوي ثلاثة أضعاف.</p></div></div>
+        <div class="howto-step"><span class="howto-num">2</span><div><strong data-i18n="how2Title">اندفع واسرق</strong><p data-i18n="how2">اندفع داخل خصم لتنتزع طاقته. إذا صادفت درعه فسترتدّ منه وتخسر طاقتك هباءً.</p></div></div>
+        <div class="howto-step"><span class="howto-num">3</span><div><strong data-i18n="how3Title">استخدم الدرع بذكاء</strong><p data-i18n="how3">الدرع يصدّ السرقات والشهب لثوانٍ. راقب حلقة الانتظار حول زر الدرع.</p></div></div>
+        <div class="howto-step"><span class="howto-num">4</span><div><strong data-i18n="how4Title">انتبه للحلبة</strong><p data-i18n="how4">تتقلص الحلبة طوال الجولة. خارجها تستنزف طاقتك بسرعة.</p></div></div>
+        <div class="howto-step"><span class="howto-num">5</span><div><strong data-i18n="how5Title">تكيّف مع الأحداث</strong><p data-i18n="how5">تغييرات الجولة والعواصف الشهابية واندفاع الذهب والإمدادات تجعل كل جولة مختلفة.</p></div></div>
+        <div class="howto-step"><span class="howto-num">6</span><div><strong data-i18n="how6Title">كن آخر علم</strong><p data-i18n="how6">آخر علم صامد يفوز. وإذا انتهى الوقت، يفوز صاحب أعلى طاقة.</p></div></div>
+      </div>
+      <div class="howto-keys">
+        <span class="key-chip"><kbd>Mouse</kbd> / <kbd>WASD</kbd></span>
+        <span class="key-chip"><kbd>Click</kbd> / <kbd>Space</kbd> — Dash</span>
+        <span class="key-chip"><kbd>E</kbd> / <kbd>Shift</kbd> — Shield</span>
+        <span class="key-chip"><kbd>P</kbd> / <kbd>Esc</kbd> — Pause</span>
+      </div>
+      <button class="btn btn-primary btn-wide" data-close="modal-howto" data-i18n="gotIt">فهمت</button>
+    </div>
+  </div>
+
+  <!-- ===================== PAUSE SCREEN ===================== -->
+  <div id="screen-pause" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass-strong pause-card">
+      <div class="result-badge neutral">
+        <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+      </div>
+      <h2 id="pause-title" class="modal-title">إيقاف مؤقت</h2>
+      <p id="pause-desc" class="modal-desc">الحلبة متجمدة مؤقتًا. خذ نفسًا.</p>
+      <div class="pause-actions">
+        <button id="btn-resume" class="btn btn-primary btn-wide" data-i18n="resume">متابعة</button>
+        <button id="btn-pause-restart" class="btn btn-ghost btn-wide" data-i18n="playAgain">العب مجددًا</button>
+        <div class="pause-toggles">
+          <button id="btn-pause-sound" class="pill-btn glass" type="button"><span data-i18n="sound">الصوت</span>: <b id="pause-sound-state">On</b></button>
+          <button id="btn-pause-lang" class="pill-btn glass" type="button"><span data-i18n="language">اللغة</span>: <b id="pause-lang-state">AR</b></button>
+        </div>
+        <button id="btn-pause-quit" class="btn btn-danger-ghost btn-wide" data-i18n="quitMatch">مغادرة الجولة</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== RESULT SCREEN ===================== -->
+  <div id="screen-result" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass-strong result-card">
+      <div id="result-badge" class="result-badge">
+        <svg viewBox="0 0 24 24"><path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 1.66-3.13 3-7 3s-7-1.34-7-3v-1h14v1z"/></svg>
+      </div>
+      <div id="result-eyebrow" class="result-eyebrow">ROUND OVER</div>
+      <h2 id="result-title" class="result-title">Victory!</h2>
+      <p id="result-sub" class="modal-desc">Your flag is the last one flying.</p>
+      <div class="result-highlight">
+        <div class="place-ring"><span id="result-place">#1</span><small data-i18n="yourPlace">المركز</small></div>
+        <div class="result-winner">
+          <img id="result-winner-flag" src="flags/sy.svg" alt="">
+          <div>
+            <strong id="result-winner-name">—</strong>
+            <small id="result-of">من 12</small>
+          </div>
+        </div>
+        <div class="result-twist" id="result-twist"></div>
+      </div>
+      <div class="result-stats" id="result-stats"></div>
+      <div id="result-mp-note" class="result-mp-note hidden"></div>
+      <div class="result-actions">
+        <button id="btn-again" class="btn btn-primary" data-i18n="playAgain">العب مجددًا</button>
+        <button id="btn-result-menu" class="btn btn-ghost" data-i18n="mainMenu">القائمة الرئيسية</button>
+        <button id="btn-result-lobby" class="btn btn-ghost hidden" data-i18n="rematch">العودة للغرفة</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== MULTIPLAYER SCREEN ===================== -->
+  <div id="screen-mp" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass-strong mp-card">
+      <button class="modal-close icon-btn" data-close="screen-mp" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M18.3 5.7L12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+      </button>
+      <h2 class="modal-title" data-i18n="mpTitle">العب مع أصدقائك</h2>
+      <p class="modal-desc" data-i18n="mpIntro">غرف خاصة في الوقت الحقيقي بحلبة يديرها الخادم لمنع الغش. أنشئ غرفة وشارك الرمز أو رابط الدعوة.</p>
+
+      <!-- connect view -->
+      <div id="mp-connect" class="mp-view">
+        <div class="mp-form-grid">
+          <div class="mp-create">
+            <div class="mp-identity">
+              <img id="mp-my-flag" src="flags/sy.svg" alt="">
+              <div><strong id="mp-my-name">Player</strong><small id="mp-my-country">سوريا</small></div>
+            </div>
+            <button id="btn-create-room" class="btn btn-primary btn-wide" type="button">
+              <span data-i18n="createRoom">إنشاء غرفة</span>
+            </button>
+          </div>
+          <div class="mp-or"><span>OR</span></div>
+          <div class="mp-join">
+            <label class="field-label" for="mp-code-input" data-i18n="roomCode">رمز الغرفة</label>
+            <div class="mp-code-row">
+              <input id="mp-code-input" class="text-input code-input" type="text" maxlength="6" autocomplete="off" spellcheck="false" data-i18n-placeholder="roomCodePlaceholder" placeholder="ABC123">
+              <button id="btn-join-room" class="btn btn-accent" type="button" data-i18n="joinRoom">دخول غرفة</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mp-server-box">
+          <div class="mp-server-head">
+            <label class="field-label" for="mp-server-input" data-i18n="serverLabel">عنوان الخادم</label>
+            <span id="mp-server-status" class="server-status checking"><i></i><span data-i18n="checkingServer">جارٍ الفحص…</span></span>
+          </div>
+          <input id="mp-server-input" class="text-input ltr" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="serverPlaceholder" placeholder="wss://your-server.example/ws">
+          <p class="field-hint" data-i18n="serverHint">اتركه فارغًا لاستخدام خادم هذه الصفحة. GitHub Pages استضافة ثابتة، لذا تحتاج اللعب الجماعي إلى خادم اللعبة المجاني الموضح في README.</p>
+        </div>
+        <p id="mp-error" class="form-error hidden" role="alert"></p>
+      </div>
+
+      <!-- connecting view -->
+      <div id="mp-connecting" class="mp-view hidden">
+        <div class="spinner"></div>
+        <p class="modal-desc" data-i18n="connectingServer">جارٍ الاتصال بخادم الحلبة…</p>
+        <button id="btn-mp-cancel" class="btn btn-ghost" type="button" data-i18n="back">رجوع</button>
+      </div>
+
+      <!-- lobby view -->
+      <div id="mp-lobby" class="mp-view hidden">
+        <div class="lobby-code-box">
+          <div>
+            <span class="field-label" data-i18n="roomCode">رمز الغرفة</span>
+            <div class="lobby-code" id="lobby-code">ABC123</div>
+          </div>
+          <div class="lobby-code-actions">
+            <button id="btn-copy-code" class="pill-btn glass" type="button"><span data-i18n="copyCode">نسخ الرمز</span></button>
+            <button id="btn-copy-link" class="pill-btn glass" type="button"><span data-i18n="copyLink">نسخ الرابط</span></button>
+          </div>
+        </div>
+        <div class="invite-link-row">
+          <span class="field-label" data-i18n="inviteLink">رابط الدعوة</span>
+          <input id="lobby-invite-link" class="text-input ltr" type="text" readonly>
+        </div>
+        <div class="lobby-split">
+          <div class="lobby-players-box">
+            <div class="lobby-section-title"><span data-i18n="lobbyPlayers">اللاعبون في الغرفة</span> <b id="lobby-count">1</b></div>
+            <ul id="lobby-players" class="lobby-players"></ul>
+          </div>
+          <div class="lobby-controls">
+            <label id="lobby-bots-wrap" class="toggle-row">
+              <input id="lobby-bots" type="checkbox" checked>
+              <span class="toggle-track"><i></i></span>
+              <span data-i18n="lobbyBots">أكمل المقاعد الفارغة بخصوم آليين</span>
+            </label>
+            <p id="lobby-role-hint" class="field-hint"></p>
+            <p id="lobby-error" class="form-error hidden" role="alert"></p>
+            <button id="btn-start-match" class="btn btn-primary btn-wide" type="button" data-i18n="startMatch">ابدأ الجولة</button>
+            <button id="btn-leave-room" class="btn btn-danger-ghost btn-wide" type="button" data-i18n="leaveRoom">مغادرة الغرفة</button>
+          </div>
+        </div>
+        <p class="field-hint lobby-share-hint" data-i18n="lobbyShare">شارك رمز الغرفة أو رابط الدعوة مع أصدقائك.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== TOAST / LOADING ===================== -->
+  <div id="loading-screen" class="loading-screen hidden">
+    <div class="loading-inner">
+      <div class="spinner"></div>
+      <p id="loading-text">…</p>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status"></div>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>
