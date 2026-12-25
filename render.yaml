@@ -1,0 +1,15 @@
+# Render Blueprint — free web service that hosts both the static game and the
+# authoritative WebSocket room server (single URL, wss://<service>.onrender.com/ws).
+# Docs: https://render.com/docs/free  (free services sleep after 15 idle minutes
+# and share 750 instance-hours per workspace each month).
+services:
+  - type: web
+    name: nations-io
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0

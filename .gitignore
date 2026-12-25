@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+
+# local environment / secrets (never commit credentials)
+.env
+.env.*
+*.pem
+*.key
+
+# logs & OS/editor noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# test / browser artifacts
+test-results/
+playwright-report/
+coverage/
+e2e-shots/

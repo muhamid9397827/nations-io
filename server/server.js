@@ -1,0 +1,541 @@
+/*
+ * NATIONS.IO — authoritative multiplayer room server + static file host.
+ *
+ * Run:   node server/server.js        (PORT defaults to 8080)
+ * TLS:   terminate TLS at the platform proxy (Render, Fly.io, Cloudflare, nginx);
+ *        the server itself speaks plain HTTP + WebSocket on /ws.
+ *
+ * Trust model: clients only send movement/ability intents. Positions, orbs,
+ * steals, eliminations, results and room state are computed here with the
+ * shared deterministic simulation (js/sim.js). The server never executes client
+ * code and never trusts client-reported scores.
+ */
+import http from 'node:http';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes, randomInt } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import { Sim, TUNING, TWISTS, COUNTRY_IDS } from '../js/sim.js';
+import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode } from '../js/protocol.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const STEP = 1 / MP.TICK_HZ;
+const SNAP_EVERY = 1 / MP.SNAP_HZ;
+const MAX_ROOMS = 400;
+const MAX_CONNS = 600;
+const ACTION_COST = 6;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+};
+
+const BLOCKED_PREFIXES = ['server', 'tests', 'node_modules', '.git'];
+
+export function sanitizeName(raw) {
+  const s = String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f<>"'`&]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MP.MAX_NAME);
+  return s;
+}
+
+function cleanCountry(raw) {
+  const c = String(raw ?? '').toLowerCase();
+  return COUNTRY_IDS.includes(c) ? c : 'sy';
+}
+
+export function createGameServer(options = {}) {
+  const opts = {
+    roundTimeLimit: Number(options.roundTimeLimit) > 0 ? Number(options.roundTimeLimit) : TUNING.END_TIME,
+    serveStatic: options.serveStatic !== false,
+    staticRoot: path.resolve(options.staticRoot || ROOT),
+    log: options.log || null,
+  };
+  const rooms = new Map();
+  const clients = new Set();
+  let uidCounter = 0;
+
+  const log = (...args) => { if (opts.log) opts.log(...args); };
+  const makeUid = () => `p${(++uidCounter).toString(36)}${randomBytes(2).toString('hex')}`;
+
+  /* ------------------------------------------------------------------ HTTP */
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      let pathname;
+      try { pathname = decodeURIComponent(url.pathname); } catch (e) { res.writeHead(400); res.end('Bad request'); return; }
+
+      if (pathname === '/health') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+        });
+        if (req.method === 'OPTIONS') { res.end(); return; }
+        const body = JSON.stringify({
+          ok: true, name: 'nations-io', version: 1,
+          rooms: rooms.size, players: clients.size,
+          uptime: Math.round(process.uptime()), time: Date.now(),
+          snapHz: MP.SNAP_HZ, targetTotal: MP.TARGET_TOTAL,
+        });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
+
+      if (!opts.serveStatic) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+      if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); res.end('Method not allowed'); return; }
+
+      let rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      rel = rel.replace(/\\/g, '/');
+      let decodedSegments;
+      try { decodedSegments = rel.split('/').map((s) => decodeURIComponent(s)); } catch (e) { res.writeHead(400); res.end('Bad path'); return; }
+      if (decodedSegments.some((s) => s === '..' || s.startsWith('.'))) { res.writeHead(403); res.end('Forbidden'); return; }
+      if (BLOCKED_PREFIXES.includes(decodedSegments[0])) { res.writeHead(404); res.end('Not found'); return; }
+      const filePath = path.resolve(opts.staticRoot, decodedSegments.join(path.sep));
+      if (filePath !== opts.staticRoot && !filePath.startsWith(opts.staticRoot + path.sep)) { res.writeHead(403); res.end('Forbidden'); return; }
+
+      let stat;
+      try { stat = await fsp.stat(filePath); } catch (e) { stat = null; }
+      if (!stat || !stat.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); return; }
+
+      const ext = path.extname(filePath).toLowerCase();
+      const headers = {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Content-Length': stat.size,
+        'Cache-Control': ext === '.html' || ext === '.js' || ext === '.css' ? 'no-cache' : 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') { res.end(); return; }
+      const data = await fsp.readFile(filePath);
+      res.end(data);
+    } catch (err) {
+      log('http error', err && err.message);
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('Server error');
+    }
+  });
+
+  /* -------------------------------------------------------------- WebSocket */
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MP.MAX_MESSAGE_BYTES, perMessageDeflate: false });
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (e) { /* ignore */ }
+    if (pathname !== '/ws' && pathname !== '/' && pathname !== '/ws/') { socket.destroy(); return; }
+    if (clients.size >= MAX_CONNS) { socket.destroy(); return; }
+    wss.handleUpgrade(req, socket, head, (ws) => { wss.emit('connection', ws, req); });
+  });
+
+  function send(client, msg) {
+    if (!client || client.closed) return;
+    if (client.ws.readyState !== 1) return;
+    try { client.ws.send(JSON.stringify(msg)); } catch (e) { /* socket closing */ }
+  }
+
+  function sendErr(client, code, ctx) { send(client, { t: 'error', code, ctx }); }
+
+  function takeToken(client, cost) {
+    const now = performance.now();
+    const dt = Math.max(0, (now - client.bucketAt) / 1000);
+    client.bucketAt = now;
+    client.tokens = Math.min(150, client.tokens + dt * 90);
+    if (client.tokens < cost) return false;
+    client.tokens -= cost;
+    return true;
+  }
+
+  wss.on('connection', (ws) => {
+    const client = { ws, id: makeUid(), room: null, closed: false, tokens: 120, bucketAt: performance.now(), alive: true };
+    clients.add(client);
+    send(client, { t: 'welcome', id: client.id, snapHz: MP.SNAP_HZ, targetTotal: MP.TARGET_TOTAL, roundTime: opts.roundTimeLimit });
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary || client.closed) return;
+      let msg;
+      try { msg = JSON.parse(data.toString('utf8')); } catch (e) { return; }
+      if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+      try { handleMessage(client, msg); } catch (err) { log('message error', err && err.stack); }
+    });
+    ws.on('pong', () => { client.alive = true; });
+    ws.on('close', () => { client.closed = true; clients.delete(client); leaveCurrentRoom(client); });
+    ws.on('error', () => { try { ws.terminate(); } catch (e) { /* ignore */ } });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const client of clients) {
+      if (client.alive === false) { try { client.ws.terminate(); } catch (e) { /* ignore */ } continue; }
+      client.alive = false;
+      try { client.ws.ping(); } catch (e) { /* ignore */ }
+    }
+  }, 25000);
+  heartbeat.unref?.();
+
+  /* ------------------------------------------------------------------ rooms */
+  function makeCode() {
+    let code = '';
+    do {
+      code = '';
+      for (let i = 0; i < MP.CODE_LEN; i++) code += MP.CODE_ALPHABET[randomInt(0, MP.CODE_ALPHABET.length)];
+    } while (rooms.has(code));
+    return code;
+  }
+
+  function roomView(room) {
+    const wins = {};
+    for (const id of room.members.keys()) wins[id] = room.wins.get(id) || 0;
+    return {
+      code: room.code, hostId: room.hostId, state: room.state,
+      bots: room.bots, targetTotal: room.targetTotal, rounds: room.rounds,
+      roundTime: opts.roundTimeLimit,
+      players: [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country })),
+      wins,
+    };
+  }
+
+  function sendRoom(room) {
+    const msg = { t: 'room', room: roomView(room) };
+    for (const m of [...room.members.values()]) send(m.client, msg);
+  }
+
+  function createRoom(hostClient, name, country) {
+    const code = makeCode();
+    const room = {
+      code, hostId: hostClient.id, state: 'lobby', bots: true, targetTotal: MP.TARGET_TOTAL,
+      members: new Map(), wins: new Map(), sim: null, loop: null, evQueue: [], orbsSent: new Map(),
+      tickAcc: 0, snapAcc: 0, lastTickAt: 0, rounds: 0, createdAt: Date.now(),
+    };
+    const member = { id: hostClient.id, name, country, client: hostClient };
+    room.members.set(member.id, member);
+    room.wins.set(member.id, 0);
+    hostClient.room = room;
+    rooms.set(code, room);
+    log(`room ${code} created by ${name} (${hostClient.id})`);
+    return room;
+  }
+
+  function destroyRoom(room) {
+    if (room.loop) { clearInterval(room.loop); room.loop = null; }
+    room.sim = null;
+    if (room.state !== 'closed') { room.state = 'closed'; }
+    for (const m of room.members.values()) { if (m.client) m.client.room = null; }
+    room.members.clear();
+    if (rooms.get(room.code) === room) rooms.delete(room.code);
+    log(`room ${room.code} closed`);
+  }
+
+  function leaveCurrentRoom(client) {
+    const room = client.room;
+    if (!room) return;
+    client.room = null;
+    if (!room.members.has(client.id)) return;
+    room.members.delete(client.id);
+    if (room.state === 'playing' && room.sim) {
+      // The round goes on: hand the flag over to the AI so the arena stays fair.
+      room.sim.setAutoPilot(client.id, true);
+      const p = room.sim.getPlayer(client.id);
+      if (p && p.input) { p.input.x = 0; p.input.y = 0; p.input.dash = false; p.input.shield = false; }
+    }
+    if (room.members.size === 0) { destroyRoom(room); return; }
+    if (room.hostId === client.id) room.hostId = [...room.members.keys()][0];
+    sendRoom(room);
+  }
+
+  function startRound(room) {
+    const humans = [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country }));
+    const botCount = room.bots ? Math.max(0, room.targetTotal - humans.length) : 0;
+    const seed = randomInt(0, 0xffffffff) >>> 0;
+    const twistKeys = Object.keys(TWISTS);
+    const twistId = twistKeys[randomInt(0, twistKeys.length)];
+    const sim = new Sim({ seed, humans, botCount, difficulty: 'normal', twistId, endOnHumanDeath: false });
+
+    room.sim = sim;
+    room.state = 'playing';
+    room.rounds++;
+    room.evQueue = [];
+    room.orbsSent = new Map();
+    room.tickAcc = 0; room.snapAcc = 0;
+    room.lastTickAt = performance.now();
+
+    const full = buildSnap(room, true);
+    const ev = sim.drainEvents();
+    if (ev.length) full.ev = ev;
+    for (const m of [...room.members.values()]) send(m.client, full);
+    sendRoom(room);
+
+    if (room.loop) clearInterval(room.loop);
+    room.loop = setInterval(() => tickRoom(room), 16);
+    log(`room ${room.code} round ${room.rounds} started (${humans.length} humans, ${botCount} bots, seed ${seed}, twist ${twistId})`);
+  }
+
+  function diffOrbs(room, orbsU, orbsR) {
+    const sim = room.sim;
+    const sent = room.orbsSent;
+    const current = new Set();
+    for (const o of sim.orbs) {
+      current.add(o.id);
+      const lifeQ = o.temp ? Math.ceil(o.life * 4) : 0;
+      const prev = sent.get(o.id);
+      if (!prev || Math.abs(prev.x - o.x) > 0.4 || Math.abs(prev.y - o.y) > 0.4 || prev.lifeQ !== lifeQ || prev.type !== o.type) {
+        orbsU.push(encodeOrb(o));
+        sent.set(o.id, { x: o.x, y: o.y, lifeQ, type: o.type });
+      }
+    }
+    for (const id of [...sent.keys()]) if (!current.has(id)) { orbsR.push(id); sent.delete(id); }
+  }
+
+  function buildSnap(room, full) {
+    const sim = room.sim;
+    const msg = {
+      t: 'snap',
+      srvT: Date.now(),
+      time: Math.round(sim.time * 1000) / 1000,
+      state: sim.state,
+      radius: Math.round(sim.radius * 10) / 10,
+      players: sim.players.map(encodePlayer),
+      powerups: sim.powerups.map((pw) => ({ id: pw.id, type: pw.type, x: Math.round(pw.x), y: Math.round(pw.y), ttl: Math.round(pw.ttl * 10) / 10 })),
+      meteors: sim.meteors.map((m) => ({ x: Math.round(m.x), y: Math.round(m.y), r: m.r, timer: Math.round(Math.max(0, m.timer) * 100) / 100, hit: !!m.hit, impactT: Math.round((m.impactT || 0) * 100) / 100 })),
+      event: sim.event ? { type: sim.event.type, phase: sim.event.phase, t: Math.round(sim.event.t * 100) / 100, warn: sim.event.warn, dur: sim.event.dur } : null,
+    };
+    if (full) {
+      msg.full = true;
+      msg.seed = sim.seed;
+      msg.twistId = sim.twistId;
+      msg.difficulty = sim.difficulty;
+      msg.orbs = sim.orbs.map(encodeOrb);
+      room.orbsSent = new Map(sim.orbs.map((o) => [o.id, { x: o.x, y: o.y, lifeQ: o.temp ? Math.ceil(o.life * 4) : 0, type: o.type }]));
+    } else {
+      const ev = room.evQueue; room.evQueue = [];
+      if (ev.length) msg.ev = ev;
+      const orbsU = [], orbsR = [];
+      diffOrbs(room, orbsU, orbsR);
+      if (orbsU.length) msg.orbsU = orbsU;
+      if (orbsR.length) msg.orbsR = orbsR;
+    }
+    return msg;
+  }
+
+  function broadcastSnap(room) {
+    const msg = buildSnap(room, false);
+    for (const m of [...room.members.values()]) send(m.client, msg);
+  }
+
+  function tickRoom(room) {
+    if (room.state !== 'playing' || !room.sim) return;
+    const sim = room.sim;
+    const now = performance.now();
+    let elapsed = (now - room.lastTickAt) / 1000;
+    room.lastTickAt = now;
+    if (!(elapsed > 0)) elapsed = 0;
+    if (elapsed > 0.25) elapsed = 0.25;
+    room.tickAcc += elapsed;
+    let steps = 0;
+    while (room.tickAcc >= STEP && steps < 8) {
+      room.tickAcc -= STEP; steps++;
+      sim.update(STEP);
+      let evs = sim.drainEvents();
+      if (sim.state === 'playing' && sim.time >= opts.roundTimeLimit) {
+        sim.finish('time');
+        evs = evs.concat(sim.drainEvents());
+      }
+      if (evs.length) {
+        for (const e of evs) room.evQueue.push(e);
+        if (room.evQueue.length > 260) room.evQueue.splice(0, room.evQueue.length - 260);
+      }
+      if (sim.state === 'ended') break;
+    }
+    room.snapAcc += elapsed;
+    const ended = sim.state === 'ended';
+    if (ended || room.snapAcc >= SNAP_EVERY) {
+      room.snapAcc = 0;
+      broadcastSnap(room);
+    }
+    if (ended) finishRound(room);
+  }
+
+  function finishRound(room) {
+    if (room.state !== 'playing' || !room.sim) return;
+    const sim = room.sim;
+    if (room.loop) { clearInterval(room.loop); room.loop = null; }
+    room.sim = null;
+    room.state = 'ended';
+    room.evQueue = [];
+    room.orbsSent = new Map();
+
+    const winnerId = sim.winnerId != null ? String(sim.winnerId) : null;
+    const reason = sim.endReason || 'time';
+    if (winnerId && room.members.has(winnerId)) {
+      room.wins.set(winnerId, (room.wins.get(winnerId) || 0) + 1);
+    }
+    const players = sim.players.map((p) => ({
+      id: p.id, name: p.name, country: p.country, isBot: !!p.isBot, alive: !!p.alive,
+      place: p.place || 0, energy: Math.round(p.energy), maxEnergy: Math.round(p.maxEnergy || p.energy),
+      kills: p.kills || 0, energyStolen: Math.round(p.energyStolen || 0), orbsCollected: p.orbsCollected || 0,
+      shieldBlocks: p.shieldBlocks || 0, dashes: p.dashes || 0, aliveTime: Math.round((p.aliveTime || 0) * 10) / 10,
+    })).sort((a, b) => (a.place || 999) - (b.place || 999));
+
+    const roomWins = [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country, wins: room.wins.get(m.id) || 0 }))
+      .sort((a, b) => b.wins - a.wins);
+
+    const msg = { t: 'roundEnd', winnerId, reason, twistId: sim.twistId, players, roomWins };
+    for (const m of [...room.members.values()]) send(m.client, msg);
+    sendRoom(room);
+    log(`room ${room.code} round ended (${reason}, winner ${winnerId || 'none'})`);
+    if (room.members.size === 0) destroyRoom(room);
+  }
+
+  function returnToLobby(room) {
+    if (room.loop) { clearInterval(room.loop); room.loop = null; }
+    room.sim = null;
+    room.state = 'lobby';
+    room.evQueue = [];
+    room.orbsSent = new Map();
+    sendRoom(room);
+  }
+
+  /* --------------------------------------------------------- message router */
+  function handleMessage(client, msg) {
+    const t = msg.t;
+    if (t === 'input') {
+      if (!takeToken(client, 1)) return;
+      const room = client.room;
+      if (!room || room.state !== 'playing' || !room.sim) return;
+      if (!room.members.has(client.id)) return; // disconnected players are on autopilot
+      let x = Number(msg.x), y = Number(msg.y);
+      if (!Number.isFinite(x)) x = 0;
+      if (!Number.isFinite(y)) y = 0;
+      x = Math.max(-1, Math.min(1, x)); y = Math.max(-1, Math.min(1, y));
+      const m = Math.hypot(x, y);
+      if (m > 1) { x /= m; y /= m; }
+      room.sim.setInput(client.id, x, y, !!msg.dash, !!msg.shield);
+      return;
+    }
+    if (!takeToken(client, ACTION_COST)) {
+      sendErr(client, 'rate_limited', client.room ? 'lobby' : 'connect');
+      return;
+    }
+
+    switch (t) {
+      case 'create': {
+        if (client.room) leaveCurrentRoom(client);
+        if (rooms.size >= MAX_ROOMS) { sendErr(client, 'server_full', 'connect'); return; }
+        const name = sanitizeName(msg.name);
+        if (!name) { sendErr(client, 'invalid_name', 'connect'); return; }
+        const room = createRoom(client, name, cleanCountry(msg.country));
+        sendRoom(room);
+        return;
+      }
+      case 'join': {
+        const code = normalizeCode(msg.code);
+        if (!validRoomCode(code)) { sendErr(client, 'invalid_code', 'connect'); return; }
+        const room = rooms.get(code);
+        if (!room) { sendErr(client, 'room_not_found', 'connect'); return; }
+        if (room.state !== 'lobby') { sendErr(client, 'room_started', 'connect'); return; }
+        if (room.members.size >= MP.MAX_HUMANS) { sendErr(client, 'room_full', 'connect'); return; }
+        const name = sanitizeName(msg.name);
+        if (!name) { sendErr(client, 'invalid_name', 'connect'); return; }
+        const lower = name.toLowerCase();
+        for (const m of room.members.values()) {
+          if (m.name.toLowerCase() === lower) { sendErr(client, 'name_taken', 'connect'); return; }
+        }
+        if (client.room) leaveCurrentRoom(client);
+        const member = { id: client.id, name, country: cleanCountry(msg.country), client };
+        room.members.set(member.id, member);
+        if (!room.wins.has(member.id)) room.wins.set(member.id, 0);
+        client.room = room;
+        sendRoom(room);
+        return;
+      }
+      case 'leave': {
+        leaveCurrentRoom(client);
+        return;
+      }
+      case 'setBots': {
+        const room = client.room;
+        if (!room) return;
+        if (room.hostId !== client.id) { sendErr(client, 'not_host', 'lobby'); return; }
+        if (room.state !== 'lobby') { sendErr(client, 'room_started', 'lobby'); return; }
+        room.bots = !!msg.on;
+        sendRoom(room);
+        return;
+      }
+      case 'start': {
+        const room = client.room;
+        if (!room) return;
+        if (room.hostId !== client.id) { sendErr(client, 'not_host', 'lobby'); return; }
+        if (room.state !== 'lobby') { sendErr(client, 'room_started', 'lobby'); return; }
+        const humans = room.members.size;
+        const total = humans + (room.bots ? Math.max(0, room.targetTotal - humans) : 0);
+        if (total < 2) { sendErr(client, 'need_players', 'lobby'); return; }
+        startRound(room);
+        return;
+      }
+      case 'toLobby': {
+        const room = client.room;
+        if (!room) return;
+        if (room.hostId !== client.id) { sendErr(client, 'not_host', 'lobby'); return; }
+        if (room.state !== 'ended') { sendErr(client, 'room_started', 'lobby'); return; }
+        returnToLobby(room);
+        return;
+      }
+      default:
+        return; // unknown messages are ignored
+    }
+  }
+
+  /* -------------------------------------------------------------- lifecycle */
+  function listen(port = 0, host = '127.0.0.1') {
+    return new Promise((resolve, reject) => {
+      const onErr = (err) => { server.off('listening', onOk); reject(err); };
+      const onOk = () => { server.off('error', onErr); resolve(server.address()); };
+      server.once('error', onErr);
+      server.once('listening', onOk);
+      server.listen(port, host);
+    });
+  }
+
+  async function close() {
+    clearInterval(heartbeat);
+    for (const room of [...rooms.values()]) destroyRoom(room);
+    for (const c of [...clients]) { try { c.ws.terminate(); } catch (e) { /* ignore */ } }
+    clients.clear();
+    await new Promise((resolve) => wss.close(() => resolve()));
+    if (server.listening) await new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  return { server, wss, rooms, clients, listen, close, opts };
+}
+
+/* -------------------------------------------------------------- entrypoint */
+const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+if (isMain) {
+  const port = Number(process.env.PORT) || 8080;
+  const host = process.env.HOST || '0.0.0.0';
+  const game = createGameServer({ log: (...a) => console.log(new Date().toISOString(), ...a) });
+  game.listen(port, host).then((addr) => {
+    console.log(`NATIONS.IO server listening on http://localhost:${addr.port}`);
+    console.log(`  game:   http://localhost:${addr.port}/`);
+    console.log(`  socket: ws://localhost:${addr.port}/ws`);
+    console.log(`  health: http://localhost:${addr.port}/health`);
+  }).catch((err) => { console.error('Failed to start server:', err); process.exit(1); });
+  const shutdown = () => { game.close().catch(() => {}).finally(() => process.exit(0)); setTimeout(() => process.exit(0), 1500).unref(); };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

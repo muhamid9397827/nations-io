@@ -1,0 +1,18 @@
+{
+  "name": "nations-io",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "NATIONS.IO — fast flag arena .io game with smart bots and an authoritative multiplayer server",
+  "scripts": {
+    "start": "node server/server.js",
+    "serve": "node server/server.js",
+    "test": "node --test tests/sim.test.mjs tests/server.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
