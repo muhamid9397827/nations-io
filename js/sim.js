@@ -525,10 +525,10 @@ export class Sim {
       if (wary > 0.2) {
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
-          if (Math.abs(e.x - b.x) > 640 && Math.abs(e.y - b.y) > 640) continue;
+          if (Math.abs(e.x - b.x) > 760 && Math.abs(e.y - b.y) > 760) continue;
           const d1 = hypot(e.x - P1.x, e.y - P1.y), d2 = hypot(e.x - P2.x, e.y - P2.y);
           const de = Math.min(d1, d2);
-          if (de < 150) score -= (1 - de / 150) * wary * (e.trail.length > 0 ? 1 : 0.55);
+          if (de < 190) score -= (1 - de / 190) * wary * (e.trail.length > 0 ? 1 : 0.55);
         }
       }
       if (score > bestScore) { bestScore = score; best = { P1, P2, D, W, gain }; }
@@ -566,11 +566,11 @@ export class Sim {
         let near = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
-          if (e.x < b.trailMinX - 96 || e.x > b.trailMaxX + 96 || e.y < b.trailMinY - 96 || e.y > b.trailMaxY + 96) continue;
+          if (e.x < b.trailMinX - 120 || e.x > b.trailMaxX + 120 || e.y < b.trailMinY - 120 || e.y > b.trailMaxY + 120) continue;
           const dt = this._distToTrail(e.x, e.y, b.trail);
           if (dt < near) near = dt;
         }
-        if (near < 96 && this.rng() < ai.shieldSkill) reason = 'trail';
+        if (near < 110 + ai.prediction * 30 && this.rng() < ai.shieldSkill) reason = 'trail';
       }
       if (!reason && b.trail.length > 0 && !onLand) {
         const ow = this._ownerAt(b.x, b.y);
@@ -591,9 +591,16 @@ export class Sim {
       }
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
       if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; return; }
+      // A rival lurking right next to our land: wait on home land instead of stepping out.
+      for (const e of this.players) {
+        if (!e.alive || e === b) continue;
+        if (Math.abs(e.x - b.x) < 140 && Math.abs(e.y - b.y) < 140 && hypot(e.x - b.x, e.y - b.y) < 140) {
+          ai.mode = 'rest'; ai.planActive = false; return;
+        }
+      }
 
-      // Hunt a rival's exposed trail?
-      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.25 + ai.aggression * 0.5) {
+      // Hunt a rival's exposed trail? (Touching it is lethal now, so hunters pre-shield when they can.)
+      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.22 + ai.aggression * 0.46) {
         let target = null, bestS = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 60 || e.shield > 0 || e.aegis > 0) continue;
@@ -607,6 +614,7 @@ export class Sim {
         if (target) {
           ai.mode = 'cut'; ai.cutId = target.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
           ai.nextHuntT = this.time + 2.6 + this.rng() * 2.6;
+          if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost + 12 && this.rng() < ai.shieldSkill * 0.9) ai.wantShield = true;
           return;
         }
         ai.nextHuntT = this.time + 0.5;
@@ -650,8 +658,8 @@ export class Sim {
         let danger = false;
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
-          if (e.x < b.trailMinX - 90 || e.x > b.trailMaxX + 90 || e.y < b.trailMinY - 90 || e.y > b.trailMaxY + 90) continue;
-          if (this._distToTrail(e.x, e.y, b.trail) < 60 + ai.prediction * 40) { danger = true; break; }
+          if (e.x < b.trailMinX - 115 || e.x > b.trailMaxX + 115 || e.y < b.trailMinY - 115 || e.y > b.trailMaxY + 115) continue;
+          if (this._distToTrail(e.x, e.y, b.trail) < 80 + ai.prediction * 55) { danger = true; break; }
         }
         if (danger) {
           const canShield = b.shieldCd <= 0 && b.energy >= cost;
@@ -1091,9 +1099,34 @@ export class Sim {
           }
           continue;
         }
-        this._recall(p, e, 'cut');
+        // Lethal cut: the trail (and with it the whole country) falls.
+        this._killByCut(p, e);
       }
     }
+  }
+
+  /* Lethal cut: the victim is eliminated and their whole territory becomes neutral.
+   * The cutter earns the kill and a small energy reward. Shielded trails cannot be cut. */
+  _killByCut(victim, cutter) {
+    if (!victim.alive) return;
+    this._clearTrail(victim);
+    victim.timesCut++;
+    const ex = victim.x, ey = victim.y;
+    const alive = this.players.filter((p) => p.alive).length;
+    if (cutter && cutter.alive) {
+      cutter.cuts++;
+      cutter.combo = Math.min(9, cutter.combo + 1);
+      cutter.comboT = TUNING.COMBO_WINDOW;
+      const bonus = 14;
+      cutter.energy = Math.min(TUNING.MAX_ENERGY, cutter.energy + bonus);
+      if (cutter.energy > cutter.maxEnergy) cutter.maxEnergy = cutter.energy;
+    }
+    this.emit({
+      type: 'cut', id: victim.id, by: cutter ? cutter.id : null,
+      x: ex, y: ey, cause: 'cut', killed: true, energy: 0, cells: victim.cells, place: alive,
+    });
+    victim.place = Math.max(1, alive);
+    this._eliminate(victim, cutter, 'cut');
   }
 
   /* ------------------------------------------------------------------ events */

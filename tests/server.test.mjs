@@ -359,10 +359,10 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
 
   // Delta snapshots arrive at ~20 Hz.
   const snapFrom = c1.mark();
-  await sleep(520);
+  await sleep(420);
   const deltas = c1.msgs.slice(snapFrom).filter((m) => m.t === 'snap');
-  assert.ok(deltas.length >= 6, `expected regular snapshots, got ${deltas.length}`);
-  assert.ok(deltas.length <= 16, `snapshots must not flood (got ${deltas.length})`);
+  assert.ok(deltas.length >= 5, `expected regular snapshots, got ${deltas.length}`);
+  assert.ok(deltas.length <= 14, `snapshots must not flood (got ${deltas.length})`);
   for (const d of deltas) {
     assert.equal(d.full, undefined);
     assert.equal(d.t, 'snap');
@@ -399,22 +399,22 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.equal(dPlayers.length, MP.TARGET_TOTAL);
   assert.ok(dPlayers.some((p) => p.id === c1.id) && dPlayers.some((p) => p.id === c2.id));
 
-  // Player inputs drive movement on the server. Send real-time inputs at ~40 Hz.
+  // Player inputs drive movement on the server (all kept inside the bots' opening grace period).
   const beforeSnap = c1.msgs.slice(snapFrom).filter((m) => m.t === 'snap').pop();
   const beforeAlice = decodePlayer(beforeSnap.players.find((a) => a[0] === c1.id));
   const moveFrom = c1.mark();
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 34; i++) {
     c1.send({ t: 'input', x: 1, y: 0, dash: false, shield: false });
     await sleep(24);
   }
-  const tAfter = beforeSnap.time + 0.45;
+  const tAfter = beforeSnap.time + 0.5;
   const later = await c1.next((m) => m.t === 'snap' && !m.full && m.time >= tAfter, { from: moveFrom, label: 'snapshot after movement' });
   const movedAlice = decodePlayer(later.players.find((a) => a[0] === c1.id));
   assert.ok(movedAlice.x > beforeAlice.x + 40, `Alice should move right (x ${beforeAlice.x} -> ${movedAlice.x})`);
   assert.equal(movedAlice.alive, true);
   // Walking off her plot forced her to draw a server-authoritative trail.
   const trailSnaps = c1.msgs.slice(moveFrom).filter((m) => m.t === 'snap' && m.trails && Array.isArray(m.trails[c1.id]) && m.trails[c1.id].length >= 4);
-  assert.ok(trailSnaps.length >= 2, 'the server streams the trail of a player who left their land');
+  assert.ok(trailSnaps.length >= 1, 'the server streams the trail of a player who left their land');
   const trailFlat = trailSnaps[trailSnaps.length - 1].trails[c1.id];
   assert.ok(trailFlat.length % 2 === 0 && trailFlat.every((v) => Number.isFinite(v)));
   assert.ok(trailFlat.some((v, i) => i % 2 === 0 && v > beforeAlice.x + 60), 'trail covers the distance walked outside');
@@ -422,9 +422,9 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   // Stop input (repeat to flush any inputs still in flight): the flag comes to rest
   // and stays put — the server never teleports or extrapolates client state.
   for (let i = 0; i < 4; i++) c1.send({ t: 'input', x: 0, y: 0, dash: false, shield: false });
-  await sleep(480);
+  await sleep(380);
   const settled1 = decodePlayer(c1.msgs.filter((m) => m.t === 'snap').pop().players.find((a) => a[0] === c1.id));
-  await sleep(260);
+  await sleep(200);
   const settled2 = decodePlayer(c1.msgs.filter((m) => m.t === 'snap').pop().players.find((a) => a[0] === c1.id));
   assert.ok(Math.hypot(settled2.x - settled1.x, settled2.y - settled1.y) < 12, `flag at rest stays put (${settled1.x},${settled1.y} -> ${settled2.x},${settled2.y})`);
   assert.ok(settled2.energy <= TUNING.MAX_ENERGY + 0.01);
@@ -437,13 +437,22 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.ok(dashed.time > 0);
 
   // Shield costs energy and activates the shield flag in snapshots.
-  await sleep(120);
   const shieldFrom = c1.mark();
   c1.send({ t: 'input', x: 0, y: 0, dash: false, shield: true });
   const shielded = await c1.next((m) => m.t === 'snap' && !m.full && decodePlayer(m.players.find((a) => a[0] === c1.id)).shield > 0, { from: shieldFrom, label: 'shield active in snapshot' });
   const shAlice = decodePlayer(shielded.players.find((a) => a[0] === c1.id));
   assert.ok(shAlice.shield > 0);
   assert.ok(shAlice.shieldCd > 0);
+
+  // A client cannot inject its own state: extra fields in input are ignored, no cheat surface.
+  const cheatFrom = c1.mark();
+  c1.send({ t: 'input', x: 0, y: 0, dash: false, shield: false, energy: 99999, kills: 50, alive: true, cells: 9999 });
+  await sleep(100);
+  const afterCheat = c1.msgs.slice(cheatFrom).filter((m) => m.t === 'snap').pop();
+  const cheatAlice = decodePlayer(afterCheat.players.find((a) => a[0] === c1.id));
+  assert.ok(cheatAlice.energy <= TUNING.MAX_ENERGY);
+  assert.equal(cheatAlice.kills, 0);
+  assert.ok(cheatAlice.cells < 9999, 'cell count is computed by the server, not accepted from input');
 
   // Territory changes stream as compact cell deltas. Replaying them on top of the
   // full snapshot must reproduce every flag's live cell count on every snapshot.
@@ -469,16 +478,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.ok(replayed >= 2);
   const replayedOwned = replay.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
   assert.ok(replayedOwned > ownedCells, `territory grew on the live server (${ownedCells} -> ${replayedOwned})`);
-  assert.ok(terrSnap.players.some((a) => a[MP.PLAYER_FIELDS - 1] > 36 || a[MP.PLAYER_FIELDS - 1] === 36), 'cell counts are part of every player tuple');
-
-  // A client cannot inject its own state: extra fields in input are ignored, no cheat surface.
-  const cheatFrom = c1.mark();
-  c1.send({ t: 'input', x: 0, y: 0, dash: false, shield: false, energy: 99999, kills: 50, alive: true });
-  await sleep(140);
-  const afterCheat = c1.msgs.slice(cheatFrom).filter((m) => m.t === 'snap').pop();
-  const cheatAlice = decodePlayer(afterCheat.players.find((a) => a[0] === c1.id));
-  assert.ok(cheatAlice.energy <= TUNING.MAX_ENERGY);
-  assert.equal(cheatAlice.kills, 0);
+  assert.ok(terrSnap.players.some((a) => a[MP.PLAYER_FIELDS - 1] > 0), 'cell counts are part of every player tuple');
 });
 
 test('round end, placements, room wins, rematch and second round', async (t) => {

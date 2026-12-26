@@ -477,8 +477,8 @@ function decorateEvents(events) {
     else if (e.type === 'shield') e._shieldText = t('toastShield');
     else if (e.type === 'claim' && e.stolen > 0) e._stolenText = t('toastStolen', { n: e.stolen });
     else if (e.type === 'cut') {
-      e._cutByText = t('toastCut');
-      e._cutText = e.cause === 'energy' ? t('toastEnergyCut') : t('toastCutYou', { n: e.energy });
+      e._cutByText = e.killed ? t('toastKill') : t('toastCut');
+      e._cutText = e.killed ? t('toastKilled') : e.cause === 'energy' ? t('toastEnergyCut') : t('toastCutYou', { n: e.energy });
     }
   }
 }
@@ -509,6 +509,16 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
       }
       case 'eliminate': {
         const victimName = String(e.name || '?');
+        if (e.cause === 'cut') {
+          // Cutting kills are announced by the 'cut' event for the two parties; inform everyone else.
+          if (byMe) sfx.play('eliminate');
+          else if (!mine) {
+            const attacker = e.by != null ? getPlayer(e.by) : null;
+            if (attacker) addFeed(esc(t('killFeedCut', { a: attacker.name, b: victimName })), '');
+            else addFeed(esc(t('botEliminated', { name: victimName })), '');
+          }
+          break;
+        }
         if (byMe && !mine) {
           addFeed(esc(t('killFeedSelf', { name: victimName })), 'self');
           sfx.play('eliminate');

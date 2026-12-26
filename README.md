@@ -15,15 +15,15 @@ A browser `.io` territory game: play as a real national flag, start with a small
 1. **أرضك هي هويتك:** تبدأ بقطعة أرض 8×8 خلايا مطبوعة بنمط علم دولتك الحقيقي (47 علمًا، بما فيها علم سوريا الأخضر بثلاث نجوم حمراء `flags/sy.svg`) داخل خريطة ضخمة 160×160 خلية (3840×3840 بكسل) لا ترى كلها من الشاشة، بل تستكشفها كخريطة عالم مفتوحة.
 2. **ارسم خطًا:** تتحرك بوتيرة هادئة تناسب اللاعب (195 بكسل/ثانية) وتنعطف بسلاسة. عندما تخرج من أرضك يظهر خلف علمك خط متوهج بلون مميز. الخروج يستهلك الطاقة ببطء، وطاقتك تتجدد تلقائيًا وأنت فوق أرضك.
 3. **أغلق الحلقة:** عُد إلى أرضك لتغلق الحلقة؛ كل خلية محاصرة داخل الحلقة تصبح لك وتُطبع بعلمك، وتحصل على طاقة إضافية. أغلق حلقة حول أرض عدو لتقتطعها وتضمّها إليك.
-4. **اقطع خطوط الخصوم:** لمس خط خصم وهو يرسم يقطع خطه فورًا: يعود إلى حيث بدأ الرسم، يخسر 18% من طاقته، ويضيع ما كان سيضمّه.
+4. **اقطع خطوط الخصوم:** لمس خط خصم وهو يرسم يقطع خطه فورًا: **يسقط علمه وتُمحى دولته بالكامل من الخريطة** (تعود أرضه محايدة)، ويُحسب لك إسقاط وتكسب 14 طاقة. الدرع هو حصنك الوحيد من ذلك. وإذا نفدت طاقتك أثناء الرسم تعود إلى قاعدتك دون أن تُقصى.
 5. **ادرع واندفع:** الدرع (2.8 ثانية، 20 طاقة) يجعل خطك غير قابل للقطع ويصدّ الشهب. الاندفاع (12 طاقة) يمنحك سرعة لقطع خط خصم أو الهرب. الكريات الذهبية والقوى الخاصة (أوفردرايف، إيجيس، مغناطيس، دفعة طاقة) تعينك.
 6. **عاصفة وأحداث:** تتقلص الحلبة من 1800 إلى 480 بكسل خلال 175 ثانية والعاصفة تلتهم الأراضي على الأطراف، وتستنزف طاقة من يبقى خارجها. الشهب تحفر فجوات محايدة في الأراضي، واندفاع الذهب يغرق الخريطة بالطاقة، وإنزال الإمدادات يوزّع قوى خاصة.
-7. **الفوز:** الجولة تدوم 190 ثانية (3:10). من يفقد أرضه بالكامل يُقصى. عند نهاية الوقت يفوز العلم صاحب أكبر مساحة (ثم الأعلى طاقة عند التعادل)، وإذا بقي علم واحد فقط يفوز مباشرة. السولو يضم 15–22 علمًا، والغرف الجماعية تكمل إلى 16 مشاركًا.
+7. **الفوز:** الجولة تدوم 190 ثانية (3:10). من يُقطع خطه أو يفقد أرضه بالكامل يُقصى. عند نهاية الوقت يفوز العلم صاحب أكبر مساحة (ثم الأعلى طاقة عند التعادل)، وإذا بقي علم واحد فقط يفوز مباشرة. السولو يضم 15–22 علمًا، والغرف الجماعية تكمل إلى 16 مشاركًا.
 
 ### المزايا
 
 - **47 علمًا وطنيًا SVG** تُرسم أنماطها على أرض كل لاعب داخل الخريطة.
-- **4 مستويات صعوبة** (سهل، عادي، صعب، جنوني): تتحكم في سرعة رد الفعل، حجم الحلقات، جرأة الاقتحام، مهارة الدرع، والاندفاع. البوتات تخطّط حلقات للتوسّع، تنسحب عند الخطر، ترفع الدرع لحماية خطوطها، تطارد خطوط الخصوم لقطعها، وتتفادى الشهب.
+- **4 مستويات صعوبة** (سهل، عادي، صعب، جنوني): تتحكم في سرعة رد الفعل، حجم الحلقات، جرأة الاقتحام، مهارة الدرع، والاندفاع. البوتات تخطّط حلقات للتوسّع، تنتظر على أرضها إذا ترصد خصم قريب، ترفع الدرع قبل مطاردة خط خصم، تنسحب وتغلق حلقاتها مبكرًا عند الخطر، وتتفادى الشهب.
 - **7 تغييرات جولة:** فيض الطاقة، شفرات سريعة، حصن، الساعة الذهبية، حلبة ضيقة، أعلام عملاقة، موسم الشهب.
 - **4 أحداث ميدانية:** اندفاع الذهب، عاصفة شهابية، إنزال إمدادات، انهيار الحلبة.
 - **4 قوى خاصة:** أوفردرايف، إيجيس، مغناطيس، دفعة طاقة.
@@ -53,7 +53,7 @@ npm test           # 25 اختبارًا آليًا: 16 للمحاكاة + 9 ل�
 
 - على Windows (PowerShell) استخدم `npm.cmd install` و`npm.cmd start` و`npm.cmd test` إذا منعت سياسة التنفيذ `npm.ps1`.
 - `server/server.js` يقدّم الملفات الثابتة + WebSocket على `/ws` + فحص الصحة `/health` من منفذ واحد. اللعب الفردي وحده لا يحتاج خادمًا.
-- **`tests/sim.test.mjs` (16):** إعداد اللاعبين والأراضي، الحتمية، الحركة والاندفاع والدرع، رسم الخط وإغلاق الحلقة وضمّ الخلايا، قطع الخط وإعادة العلم للقاعدة، حماية الدرع للخط، ضمّ أرض الخصم وإقصاؤه، تقلص الحلبة وتآكل الأطراف، الطاقة والتجدد والاستدعاء عند نفادها، الطيار الآلي، نهاية السولو، الترتيب عند التعادل، تفوّق البوتات الأصعب، جولة كاملة للبوتات، الأحداث والشهب، قواعد التغييرات السبعة، وتأثيرات القوى.
+- **`tests/sim.test.mjs` (16):** إعداد اللاعبين والأراضي، الحتمية، الحركة والاندفاع والدرع، رسم الخط وإغلاق الحلقة وضمّ الخلايا، **القطع القاتل** (سقوط العلم ومحو دولته بالكامل وتحويل أرضه إلى محايد) وحماية الدرع للخط، ضمّ أرض الخصم وإقصاؤه، تقلص الحلبة وتآكل الأطراف، الطاقة والتجدد والاستدعاء عند نفادها، الطيار الآلي، نهاية السولو، الترتيب عند التعادل، تفوّق البوتات الأصعب، جولة كاملة للبوتات، الأحداث والشهب، قواعد التغييرات السبعة، وتأثيرات القوى.
 - **`tests/server.test.mjs` (9):** تقديم الملفات و`/health` وحجب المسارات، تعطيل الخدمة الثابتة، ترميز البروتوكول (24 حقلًا للاعب + الكريات)، دورة الغرف والتحقق، اللقطة الكاملة للخريطة والأخطاء المرسلة على شكل فروقات خلايا ومطابقة عدد الخلايا لكل علم، رفض انتحال الحالة، نهاية الجولة والترتيب وإعادة اللعب، الطيار الآلي وترحيل المضيف وتنظيف الغرف، وحدود المعدل والرسائل التالفة.
 
 ### اللعب مع الأصدقاء (الوضع الجماعي)
@@ -100,7 +100,7 @@ render.yaml           وصف خدمة Render المجانية
 
 ## English
 
-NATIONS.IO is a fast territory-control `.io` game set on a huge, explorable world map. Every player is a real national flag (47 SVG flags, including the green Syrian flag with three red stars). You start with an 8×8 plot painted with your flag. Step off your land and you draw a glowing trail in your side colour; return to your own land to close the loop — every enclosed cell becomes yours, painted with your flag. Touch a rival's trail to snap it and send them back to base. Close loops around enemy land to annex it. Hold the largest share of the map before the storm closes in.
+NATIONS.IO is a fast territory-control `.io` game set on a huge, explorable world map. Every player is a real national flag (47 SVG flags, including the green Syrian flag with three red stars). You start with an 8×8 plot painted with your flag. Step off your land and you draw a glowing trail in your side colour; return to your own land to close the loop — every enclosed cell becomes yours, painted with your flag. Touch a rival's trail to cut it: their flag falls and their whole country is wiped from the map (a shield blocks the cut). Close loops around enemy land to annex it. Hold the largest share of the map before the storm closes in.
 
 ### How a round plays
 
@@ -108,10 +108,10 @@ NATIONS.IO is a fast territory-control `.io` game set on a huge, explorable worl
 - **Pace:** movement is tuned for comfort — 195 px/s with smooth steering, so there is time to read the map, plan a loop and react. Dash gives a short burst for escapes and trail cuts.
 - **Movement / drawing:** mouse-follow, WASD/arrows or the mobile joystick. Energy slowly drains while drawing and recharges on your own land.
 - **Dash** (12 energy): a speed burst to reach a trail, cut a rival or escape. **Shield** (20 energy): makes your trail uncuttable and blocks meteors for 2.8 s.
-- **Getting cut:** if an enemy touches your trail while you are unshielded, your trail breaks, you are recalled to where you started drawing and lose 18% of your energy.
-- **Losing land:** a flag that loses every cell (annexed or eroded by the storm) is eliminated. When the 3:10 clock runs out, the flag with the most land wins (energy breaks ties); last flag standing also wins. Solo arenas hold 15–22 flags; rooms fill up to 16 participants.
+- **Getting cut:** touching a rival's trail while unshielded is lethal — your flag falls, your whole country is wiped from the map (neutral land) and the cutter earns a knockout plus a small energy reward. A shield makes your trail uncuttable for 2.8 s. Running out of energy while drawing only recalls you to base, it does not eliminate you.
+- **Losing land:** a flag that loses every cell (cut, annexed or eroded by the storm) is eliminated. When the 3:10 clock runs out, the flag with the most land wins (energy breaks ties); last flag standing also wins. Solo arenas hold 15–22 flags; rooms fill up to 16 participants.
 - **Storm & events:** the ring shrinks from 1800 to 480 px over 175 s and erodes land on the rim. Random events (gold rush, meteor storm with craters, resupply, arena collapse) and 7 round twists keep every match different. 320 fuel orbs and 4 power-ups (overdrive, aegis, magnet, surge) support aggressive plays.
-- **Bots:** four difficulties (easy / normal / hard / insane) control reaction time, loop size, greed, shield skill, dash use and how eagerly bots hunt rival trails. They expand with planned loops, abort loops and sprint home when a rival approaches their trail, shield threatened trails, cut exposed trails and dodge meteor zones.
+- **Bots:** four difficulties (easy / normal / hard / insane) control reaction time, loop size, greed, shield skill, dash use and how eagerly bots hunt rival trails. Because a cut is now lethal, bots wait on home land when a rival lurks nearby, pre-shield before hunting, abort loops early and sprint home when someone approaches their trail, and keep their loops clear of rivals.
 
 ### Run & test locally
 
@@ -140,7 +140,7 @@ npm test             # 25 automated tests: 16 simulation + 9 server
 
 ### Verification log
 
-- `npm.cmd test` → **25/25 passing** (16 simulation + 9 server), run twice back-to-back.
-- Browser E2E (Playwright + real Chrome, desktop 1440×900 and mobile 390×844 with touch): menu in Arabic/English with the territory copy, fullscreen, how-to, country search, profile persistence, solo start on the huge map (21 flags in the arena), ownership bar segments, live minimap, pause/resume freeze, holding a key leaves the 8×8 plot and draws a trail, a real keyboard loop (right → down → back) claims land and raises the HUD share from 0.36% to 0.46%, result screen with land stats after the 3:10 round, play again, pause language toggle, mobile joystick drawing and touch dash/shield energy costs — zero console/network errors. A separate desktop run sampled ~180 rAF callbacks/s in headless Chrome and claimed a +20-cell loop with real key holds.
+- `npm.cmd test` → **25/25 passing** (16 simulation + 9 server), run twice back-to-back. The simulation suite covers the lethal cut rule: an unshielded trail touched by a rival eliminates its owner, wipes their whole country to neutral land and credits the cutter, while a shield blocks the cut and keeps the trail alive.
+- Browser E2E (Playwright + real Chrome, desktop 1440×900 and mobile 390×844 with touch): menu in Arabic/English with the territory copy, fullscreen, how-to, country search, profile persistence, solo start on the huge map (21 flags in the arena), ownership bar segments, live minimap, pause/resume freeze, holding a key leaves the 8×8 plot and draws a trail, a real keyboard loop (right → down → left → up) claims land and raises the HUD share (≈0.36% → ≈0.43%), result screen with land stats after the round, play again, pause language toggle, mobile joystick drawing and touch dash/shield energy costs — zero console/network errors. A separate desktop run sampled ~180 rAF callbacks/s in headless Chrome and claimed a +20-cell loop with real key holds.
 - Multiplayer E2E in two independent browsers (16 s test server, then the public Render server): room creation, invite-link auto-join, host-only controls, bots toggle propagation, synchronized timers, server-streamed trails while holding a key, 16-player result screens with map share and room scores, guest rematch guard, host return to lobby, second round, host leave with guest staying in the round, room cleanup, zero errors.
 - First browser checks and commits were done locally; `git push` and Render deploys use the GitHub CLI with the authenticated account `muhamid9397827`.

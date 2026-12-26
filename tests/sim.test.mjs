@@ -190,16 +190,17 @@ test('leaving land draws a trail; closing the loop claims the enclosed cells', (
   assert.equal(me.trail.length, 0);
 });
 
-test('cutting a rival trail recalls them; a shield makes the trail uncuttable', () => {
-  // --- unshielded trail gets cut
+test('cutting a rival trail kills them and wipes their country; a shield blocks cuts', () => {
+  // --- unshielded trail gets cut: lethal
   let sim = duelSim();
   let me = sim.getPlayer('me');
   const other = sim.getPlayer('other');
+  const myIdx = me.idx;
   drive(sim, 'me', 1, 0, 1.1);
   assert.ok(me.trail.length >= 6);
-  const trailStart = { x: me.trail[0].x, y: me.trail[0].y };
+  const cellsBefore = me.cells;
+  assert.equal(ownedBy(sim, myIdx), cellsBefore);
   const touch = me.trail[Math.min(me.trail.length - 1, 4)];
-  const energyBefore = me.energy;
   other.x = touch.x; other.y = touch.y; other.vx = 0; other.vy = 0;
   const evStart = sim.events.length;
   sim.update(STEP);
@@ -208,16 +209,29 @@ test('cutting a rival trail recalls them; a shield makes the trail uncuttable', 
   assert.ok(cut, 'cut event emitted for the trail owner');
   assert.equal(cut.by, 'other');
   assert.equal(cut.cause, 'cut');
-  assert.equal(me.trail.length, 0, 'cut clears the trail');
-  assert.equal(me.timesCut, 1);
+  assert.equal(cut.killed, true, 'the cut is lethal');
+  assert.equal(cut.cells, cellsBefore, 'the event reports the lost country size');
+  const elim = evs.find((e) => e.type === 'eliminate' && e.id === 'me');
+  assert.ok(elim, 'elimination event follows the cut');
+  assert.equal(elim.by, 'other');
+  assert.equal(elim.cause, 'cut');
+  assert.equal(elim.place, 2);
+  assert.equal(me.alive, false, 'victim flag falls');
+  assert.equal(me.trail.length, 0);
+  assert.equal(me.cells, 0);
+  assert.equal(sim.counts[myIdx], 0);
+  assert.equal(ownedBy(sim, myIdx), 0, 'the whole country is wiped from the map');
+  assert.equal(ownedBy(sim, other.idx), other.maxCells, 'the cutter does not inherit the land, it returns to neutral');
   assert.equal(other.cuts, 1);
-  assert.ok(me.recallT > 0, 'recall lock prevents instantly redrawing');
-  assert.ok(Math.hypot(me.x - trailStart.x, me.y - trailStart.y) < 2, 'flag recalled to the trail start');
-  assert.ok(me.energy < energyBefore - 1, 'cutting costs the victim energy');
-  assert.ok(me.energy <= energyBefore * (1 - TUNING.CUT_PENALTY) + 0.01);
-  assert.equal(me.alive, true, 'a cut sends you home, it does not eliminate you');
+  assert.equal(other.kills, 1);
+  assert.ok(other.energy > TUNING.START_ENERGY, 'cutter earns energy for the knockout');
+  // With only one flag left the round ends immediately.
+  assert.equal(sim.state, 'ended');
+  assert.equal(sim.endReason, 'last-flag');
+  assert.equal(sim.winnerId, 'other');
+  assert.equal(other.place, 1);
 
-  // --- shielded trail cannot be cut
+  // --- shielded trail cannot be cut (and its owner stays alive)
   sim = duelSim();
   me = sim.getPlayer('me');
   const o2 = sim.getPlayer('other');
@@ -226,17 +240,22 @@ test('cutting a rival trail recalls them; a shield makes the trail uncuttable', 
   sim.update(STEP);
   assert.ok(me.shield > 0);
   const shieldEnergy = me.energy;
+  const shieldCells = me.cells;
   const point = me.trail[Math.min(me.trail.length - 1, 3)];
   o2.x = point.x; o2.y = point.y; o2.vx = 0; o2.vy = 0;
   const ev2 = sim.events.length;
   sim.update(STEP);
-  const blocked = sim.events.slice(ev2).find((e) => e.type === 'block' && e.id === 'me');
+  const evs2 = sim.events.slice(ev2);
+  const blocked = evs2.find((e) => e.type === 'block' && e.id === 'me');
   assert.ok(blocked, 'touching a shielded trail emits a block');
   assert.equal(blocked.by, 'other');
   assert.ok(me.trail.length > 0, 'shielded trail survives');
   assert.equal(me.timesCut, 0);
+  assert.equal(me.alive, true);
+  assert.equal(me.cells, shieldCells);
   assert.ok(me.shieldBlocks >= 1);
   assert.ok(me.energy >= shieldEnergy * 0.9, 'no cut penalty while shielded');
+  assert.equal(evs2.some((e) => e.type === 'cut' || e.type === 'eliminate'), false);
 });
 
 test('annexing enemy land converts cells and wipes out a flag that loses its last plot', () => {
@@ -515,12 +534,12 @@ test('bots claim land, cut trails, shield, dash and pick up power-ups in a full 
   const sorted = sim.getRankings();
   assert.ok(sorted[0].alive && sorted[0].place === 1, 'the winner tops the final ranking');
   assert.ok((counts.claim || 0) > 60, `bots claimed land (${counts.claim})`);
-  assert.ok((counts.cut || 0) > 15, `bots cut trails (${counts.cut})`);
+  assert.ok((counts.cut || 0) > 8, `bots cut trails (${counts.cut})`);
   assert.ok((counts.shield || 0) > 0, 'bots used shields');
   assert.ok((counts.dash || 0) > 0, 'bots dashed');
   assert.ok((counts.orb || 0) + (counts.gold || 0) > 50, 'bots collected energy orbs');
   assert.ok(Object.keys(counts).includes('power'), 'power-ups were picked up');
-  assert.ok((counts.eliminate || 0) >= 1, 'at least one flag was wiped out');
+  assert.ok((counts.eliminate || 0) >= 3, 'several flags were wiped out');
   const bots = sim.players;
   assert.ok(bots.some((p) => p.cellsClaimed > 60 && p.maxCells > 60), 'a bot grew a real territory');
   assert.ok(bots.some((p) => p.cuts > 0));
@@ -575,7 +594,7 @@ test('random events warn before they strike and meteor season adds strikes', () 
     return n;
   };
   let stormStrikes = 0, calmStrikes = 0;
-  for (const seed of [11, 12, 13]) { stormStrikes += runStrikes('meteorSeason', seed); calmStrikes += runStrikes('goldenHour', seed); }
+  for (const seed of [11, 12, 13, 14, 15]) { stormStrikes += runStrikes('meteorSeason', seed); calmStrikes += runStrikes('goldenHour', seed); }
   assert.ok(stormStrikes > calmStrikes * 1.4, `meteor season strikes more often (${stormStrikes} vs ${calmStrikes})`);
 });
 
