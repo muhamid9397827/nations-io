@@ -317,7 +317,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   const NN = GRID.N * GRID.N;
   assert.ok(Array.isArray(full1.territory) && full1.territory.length === NN, 'full snapshot carries the whole territory grid');
   assert.ok(full1.territory.every((v) => Number.isInteger(v) && v >= 0 && v <= MP.TARGET_TOTAL));
-  assert.ok(full1.mapCells > 2500 && full1.mapCells <= NN);
+  assert.ok(full1.mapCells > 12000 && full1.mapCells <= NN);
   assert.ok(full1.trails && typeof full1.trails === 'object');
   assert.equal(full1.gridN, GRID.N);
 
@@ -394,7 +394,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
     if (d.orbsR) for (const id of d.orbsR) orbMap.delete(id);
   }
   assert.ok(deltas[0].time >= 0);
-  assert.ok(orbMap.size >= 50 && orbMap.size <= 260, 'delta orbs reconstruct a sane arena');
+  assert.ok(orbMap.size >= 150 && orbMap.size <= 600, 'delta orbs reconstruct a sane arena');
   const dPlayers = deltas[0].players.map(decodePlayer);
   assert.equal(dPlayers.length, MP.TARGET_TOTAL);
   assert.ok(dPlayers.some((p) => p.id === c1.id) && dPlayers.some((p) => p.id === c2.id));
@@ -448,7 +448,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   // Territory changes stream as compact cell deltas. Replaying them on top of the
   // full snapshot must reproduce every flag's live cell count on every snapshot.
   const terrMark = c1.mark();
-  const terrSnap = await c1.next((m) => m.t === 'snap' && !m.full && Array.isArray(m.terr) && m.terr.length >= 2, { from: terrMark, timeout: 9000, label: 'territory delta from a bot claim' });
+  const terrSnap = await c1.next((m) => m.t === 'snap' && !m.full && Array.isArray(m.terr) && m.terr.length >= 2, { from: terrMark, timeout: 15000, label: 'territory delta from a bot claim' });
   const replay = Int16Array.from(full1.territory);
   let replayed = 0;
   const checkCounts = (snap) => {

@@ -53,14 +53,31 @@ export const COUNTRIES = [
 export const COUNTRY_MAP = Object.fromEntries(COUNTRIES.map((c) => [c.id, c]));
 export const FLAG_IMAGES = {};
 
+/* Deterministic accent colour per country (used for trails, borders and the minimap). */
 const COLOR_CACHE = {};
+const RGB_CACHE = {};
+function hslToRgb(h, s, l) {
+  h = ((h % 360) + 360) % 360; s /= 100; l /= 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+function countryHue(id) {
+  let h = 0;
+  const s = String(id || 'sy');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+  return h;
+}
+export function countryRgb(id) {
+  if (!RGB_CACHE[id]) RGB_CACHE[id] = hslToRgb(countryHue(id), 84, 60);
+  return RGB_CACHE[id];
+}
 export function countryColor(id) {
-  if (!COLOR_CACHE[id]) {
-    let h = 0;
-    const s = String(id || 'sy');
-    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
-    COLOR_CACHE[id] = `hsl(${h}, 84%, 62%)`;
-  }
+  if (!COLOR_CACHE[id]) COLOR_CACHE[id] = `hsl(${countryHue(id)}, 84%, 62%)`;
   return COLOR_CACHE[id];
 }
 

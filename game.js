@@ -91,6 +91,7 @@ const DEFAULT_PROFILE = {
 function fmtShare(cells, mapCells) {
   if (!mapCells || !(cells > 0)) return '0%';
   const pct = (cells / mapCells) * 100;
+  if (pct < 1) return pct.toFixed(2) + '%';
   if (pct < 10) return pct.toFixed(1) + '%';
   return Math.round(pct) + '%';
 }
@@ -261,7 +262,7 @@ function toggleLang() {
 let attractSim = null, attractAcc = 0, attractEndsAt = 0;
 function newAttractSim() {
   attractSim = new Sim({
-    seed: (Math.random() * 0xffffffff) >>> 0, humans: [], botCount: 10,
+    seed: (Math.random() * 0xffffffff) >>> 0, humans: [], botCount: 14,
     difficulty: 'normal', endOnHumanDeath: false,
   });
   attractAcc = 0; attractEndsAt = 0;
@@ -645,7 +646,7 @@ function showHint() {
 
 function startSolo() {
   const seed = (Math.random() * 0xffffffff) >>> 0;
-  const botCount = 11 + Math.floor(Math.random() * 8); // 12–19 flags in the arena
+  const botCount = 14 + Math.floor(Math.random() * 8); // 15–22 flags in the huge arena
   sim = new Sim({
     seed, human: { id: 'me', name: displayName(), country: profile.country },
     botCount, difficulty: profile.difficulty, endOnHumanDeath: true,
@@ -1185,11 +1186,6 @@ function applyFullSnap(full, now) {
   mp.mapCells = full.mapCells || 0;
   mp.grid = Array.isArray(full.territory) ? Int16Array.from(full.territory) : null;
   mp.trails = decodeTrails(full.trails);
-  if (mp.grid) {
-    // Paint the initial map before the first frame so the round opens with real land.
-    renderer.terrSig = '';
-    renderer.terrOwner.fill(-1);
-  }
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps = [{ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId }];
 }

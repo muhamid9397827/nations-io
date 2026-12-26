@@ -3,7 +3,7 @@
  * orbs, power-ups, meteors and FX. Works with a Sim instance (solo / attract)
  * or a snapshot-backed scene (multiplayer).
  */
-import { FLAG_IMAGES, flagPath, countryColor } from './flags.js';
+import { FLAG_IMAGES, flagPath, countryColor, countryRgb } from './flags.js';
 import { GRID } from './sim.js';
 
 const TAU = Math.PI * 2;
@@ -11,7 +11,8 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 
 const GN = GRID.N, GCELL = GRID.CELL, GHALF = GRID.HALF, GSIZE = GRID.SIZE;
-const TILE_W = 132, TILE_H = 88;
+/* One flag tile spans 6×4 land cells, so flag motifs line up with the grid. */
+const TILE_W = GCELL * 6, TILE_H = GCELL * 4;
 
 export const THEMES = [
   {
@@ -143,14 +144,15 @@ export class Renderer {
     this.time = 0;
     this.attract = true;
 
-    // Territory map rendered to an offscreen 1:1 world canvas; only changed cells repaint.
-    this.terrCanvas = document.createElement('canvas');
-    this.terrCanvas.width = GSIZE; this.terrCanvas.height = GSIZE;
-    this.tctx = this.terrCanvas.getContext('2d');
-    this.terrOwner = new Int16Array(GN * GN).fill(-1);
-    this.terrSig = '';
+    // Flag patterns are filled straight onto the main canvas in world space (crisp, no giant bitmap).
     this._tiles = new Map();
     this._patterns = new Map();
+    // Tiny per-cell minimap canvas (one pixel per land cell), rebuilt only when ownership changes.
+    this._minimapCanvas = document.createElement('canvas');
+    this._minimapCanvas.width = GN; this._minimapCanvas.height = GN;
+    this._minimapCtx = this._minimapCanvas.getContext('2d');
+    this._minimapImg = this._minimapCtx.createImageData(GN, GN);
+    this._minimapOwner = new Int16Array(GN * GN).fill(-1);
 
     this._boundResize = () => this.resize();
     window.addEventListener('resize', this._boundResize);
@@ -172,9 +174,7 @@ export class Renderer {
     this.seedHash = hashSeed(seed);
     this.fx.length = 0; this.rings.length = 0; this.texts.length = 0;
     this.flashAlpha = 0; this.shakeAmp = 0;
-    this.terrOwner.fill(-1);
-    this.terrSig = '';
-    this.tctx.clearRect(0, 0, GSIZE, GSIZE);
+    this._minimapOwner.fill(-1);
     this._patterns.clear();
     this._tiles.clear();
     if (snap) this.cam.snap = true;
@@ -335,25 +335,20 @@ export class Renderer {
     tile.width = TILE_W; tile.height = TILE_H;
     const c = tile.getContext('2d');
     const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
-    if (img && img.complete && img.naturalWidth > 0) {
-      c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
-      c.drawImage(img, 0, 0, TILE_W, TILE_H);
-    } else {
-      c.fillStyle = countryColor(country); c.fillRect(0, 0, TILE_W, TILE_H);
-    }
+    c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+    c.drawImage(img, 0, 0, TILE_W, TILE_H);
     this._tiles.set(country, tile);
     return tile;
   }
 
-  _pattern(country, players) {
+  _pattern(country) {
     let pat = this._patterns.get(country);
     if (pat) return pat;
-    // If flags were not decoded yet, fall back to a soft colour so the map is never blank.
-    let ready = true;
+    // If flags are not decoded yet, fall back to a solid accent colour so the map is never blank.
     const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
-    if (!img || !img.complete || img.naturalWidth === 0) ready = false;
+    if (!img || !img.complete || img.naturalWidth === 0) return null;
     try {
-      pat = ready ? this.tctx.createPattern(this._flagTile(country), 'repeat') : null;
+      pat = this.ctx.createPattern(this._flagTile(country), 'repeat');
     } catch (e) { pat = null; }
     if (pat) this._patterns.set(country, pat);
     return pat;
@@ -365,56 +360,10 @@ export class Renderer {
     return null;
   }
 
-  _syncTerritory(scene) {
-    const terr = this._territoryOf(scene);
-    if (!terr) return false;
-    const players = scene.players || [];
-    let sig = '';
-    for (let i = 0; i < players.length; i++) sig += (players[i].country || '') + ',';
-    if (sig !== this.terrSig) {
-      this.terrSig = sig;
-      this.terrOwner.fill(-1);
-      this.tctx.clearRect(0, 0, GSIZE, GSIZE);
-      this._patterns.clear();
-    }
-    const o = terr.owner, prev = this.terrOwner, tc = this.tctx;
-    const n = Math.min(o.length, prev.length);
-    for (let i = 0; i < n; i++) {
-      const ow = o[i];
-      if (ow === prev[i]) continue;
-      prev[i] = ow;
-      const gx = i % GN, gy = (i / GN) | 0;
-      const px = gx * GCELL, py = gy * GCELL;
-      tc.clearRect(px, py, GCELL, GCELL);
-      if (ow > 0) {
-        const pl = players[ow - 1];
-        const country = pl ? pl.country : 'sy';
-        const pat = this._pattern(country);
-        if (pat) { tc.fillStyle = pat; tc.fillRect(px, py, GCELL, GCELL); }
-        else {
-          tc.fillStyle = countryColor(country);
-          tc.fillRect(px, py, GCELL, GCELL);
-          tc.fillStyle = 'rgba(255,255,255,0.12)'; tc.fillRect(px, py, GCELL, 2);
-        }
-        // subtle dark seam per cell gives the territory a tiled, woven look
-        tc.fillStyle = 'rgba(4, 9, 20, 0.10)';
-        tc.fillRect(px, py, GCELL, 1); tc.fillRect(px, py, 1, GCELL);
-      }
-    }
-    return true;
-  }
-
-  _drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY, t) {
+  _drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY) {
     const terr = this._territoryOf(scene);
     if (!terr) return;
     const W = this.W, H = this.H;
-    // 1) flag-pattern layer
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.terrCanvas, w2sX(-GHALF), w2sY(-GHALF), GSIZE * z, GSIZE * z);
-    ctx.restore();
-
-    // 2) crisp borders between different owners, batched per owner
     const owner = terr.owner;
     const players = scene.players || [];
     const selfId = scene.selfId != null ? String(scene.selfId) : null;
@@ -422,6 +371,35 @@ export class Renderer {
     const x1 = Math.min(GN - 1, Math.ceil((camX + W / 2 / z + GHALF) / GCELL) + 1);
     const y0 = Math.max(0, Math.floor((camY - H / 2 / z + GHALF) / GCELL) - 1);
     const y1 = Math.min(GN - 1, Math.ceil((camY + H / 2 / z + GHALF) / GCELL) + 1);
+
+    // 1) flag-pattern layer: visible cells batched per owner and filled in world space
+    const fills = new Map();
+    for (let gy = y0; gy <= y1; gy++) {
+      const row = gy * GN;
+      for (let gx = x0; gx <= x1; gx++) {
+        const ow = owner[row + gx];
+        if (ow <= 0) continue;
+        let path = fills.get(ow);
+        if (!path) { path = new Path2D(); fills.set(ow, path); }
+        path.rect(gx * GCELL, gy * GCELL, GCELL, GCELL);
+      }
+    }
+    if (fills.size) {
+      ctx.save();
+      ctx.translate(w2sX(-GHALF), w2sY(-GHALF));
+      ctx.scale(z, z);
+      ctx.imageSmoothingEnabled = true;
+      for (const [ow, path] of fills) {
+        const pl = players[ow - 1];
+        const country = pl ? pl.country : 'sy';
+        const pat = this._pattern(country);
+        ctx.fillStyle = pat || countryColor(country);
+        ctx.fill(path);
+      }
+      ctx.restore();
+    }
+
+    // 2) crisp borders between different owners, batched per owner
     const paths = new Map();
     const selfPaths = new Map();
     for (let gy = y0; gy <= y1; gy++) {
@@ -492,11 +470,12 @@ export class Renderer {
     else target = leader() || { x: 0, y: 0 };
     let zoom;
     if (attract) {
-      zoom = clamp((Math.min(W, H) * 0.5) / Math.max(R * 1.1, 260), 0.2, 0.85);
+      zoom = clamp((Math.min(W, H) * 0.5) / Math.max(R * 1.12, 300), 0.15, 0.7);
     } else {
-      zoom = clamp(Math.min(W, H) / 1040, 0.52, 0.98);
-      // Zoom in a little as the arena closes, keeping the action readable.
-      zoom *= clamp(1000 / Math.max(600, R * 1.85), 0.92, 1.32);
+      // Follow the flag closely so the huge world feels explorable, like a big .io map.
+      zoom = clamp(Math.min(W, H) / 800, 0.6, 1.1);
+      // Zoom in a little as the ring closes, keeping the action readable.
+      zoom *= clamp(1150 / Math.max(560, R * 1.32), 0.94, 1.38);
     }
     return { tx: target.x, ty: target.y, zoom, attract };
   }
@@ -507,10 +486,10 @@ export class Renderer {
       c.x = target.tx; c.y = target.ty; c.zoom = target.zoom; c.snap = false;
       return;
     }
-    const k = 1 - Math.exp(-8.5 * dt);
+    const k = 1 - Math.exp(-7.5 * dt);
     c.x += (target.tx - c.x) * k;
     c.y += (target.ty - c.y) * k;
-    c.zoom += (target.zoom - c.zoom) * (1 - Math.exp(-4 * dt));
+    c.zoom += (target.zoom - c.zoom) * (1 - Math.exp(-3.2 * dt));
   }
 
   /* ------------------------------------------------------------- update FX */
@@ -550,7 +529,6 @@ export class Renderer {
     this.theme = TH;
     const R = scene.radius || 900;
 
-    this._syncTerritory(scene);
     const camTarget = this._computeCamera(scene, opts);
     this._updateCamera(camTarget, dt, camTarget.attract && this.cam.snap);
     const z = this.cam.zoom;
@@ -600,7 +578,7 @@ export class Renderer {
     ctx.stroke();
 
     // Territory map (inside the ring clip)
-    this._drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY, t);
+    this._drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY);
 
     // Soft inner edge warning gradient above land
     const edge = ctx.createRadialGradient(cx, cy, Math.max(0, ringS - 130 * z), cx, cy, ringS);
@@ -934,7 +912,7 @@ export class Renderer {
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.fillText(name, px + (lb.local ? 11 : 8), topY + pillH / 2 + 0.5);
         const bw = pillW, bh = 3.5, bx = px, by = topY + pillH + 4;
-        const ratio = clamp((p.energy || 0) / 160, 0, 1);
+        const ratio = clamp((p.energy || 0) / 180, 0, 1);
         roundRectPath(ctx, bx, by, bw, bh, 2); ctx.fillStyle = 'rgba(2, 8, 18, 0.72)'; ctx.fill();
         roundRectPath(ctx, bx, by, Math.max(2, bw * ratio), bh, 2);
         ctx.fillStyle = ratio > 0.55 ? '#6ff0b4' : ratio > 0.28 ? '#ffd166' : '#ff6b81'; ctx.fill();
@@ -1001,6 +979,32 @@ export class Renderer {
   }
 
   /* ------------------------------------------------------------- minimap */
+  _syncMinimapTiles(scene) {
+    const terr = this._territoryOf(scene);
+    if (!terr) return false;
+    const owner = terr.owner, prev = this._minimapOwner;
+    const n = Math.min(owner.length, prev.length);
+    let changed = false;
+    for (let i = 0; i < n; i++) { if (owner[i] !== prev[i]) { changed = true; break; } }
+    if (!changed) return true;
+    const players = scene.players || [];
+    const data = this._minimapImg.data;
+    for (let i = 0; i < n; i++) {
+      const ow = owner[i];
+      prev[i] = ow;
+      let r = 8, g = 15, b = 28;
+      if (ow > 0) {
+        const pl = players[ow - 1];
+        const rgb = countryRgb(pl ? pl.country : 'sy');
+        r = rgb[0]; g = rgb[1]; b = rgb[2];
+      }
+      const o = i * 4;
+      data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = 255;
+    }
+    this._minimapCtx.putImageData(this._minimapImg, 0, 0);
+    return true;
+  }
+
   renderMinimap(canvas, scene, selfId) {
     if (!canvas) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1009,16 +1013,16 @@ export class Renderer {
     if (canvas.width !== px || canvas.height !== px) { canvas.width = px; canvas.height = px; }
     const c = canvas.getContext('2d');
     const S = canvas.width;
-    this._syncTerritory(scene);
+    const hasTerr = this._syncMinimapTiles(scene);
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, S, S);
     const half = S / 2;
     c.save();
     c.beginPath(); c.arc(half, half, half - 1, 0, TAU); c.clip();
     c.fillStyle = '#081120'; c.fillRect(0, 0, S, S);
-    c.drawImage(this.terrCanvas, 0, 0, GSIZE, GSIZE, 0, 0, S, S);
+    if (hasTerr) c.drawImage(this._minimapCanvas, 0, 0, GN, GN, 0, 0, S, S);
     // storm tint outside the current ring
-    const R = scene.radius || 900;
+    const R = scene.radius || 1800;
     const rs = (R / GHALF) * half;
     c.save();
     c.beginPath(); c.rect(0, 0, S, S); c.arc(half, half, rs, 0, TAU, true); c.clip('evenodd');

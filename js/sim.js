@@ -25,45 +25,45 @@ export const BOT_NAMES = [
   'Idris', 'Sera', 'Adel', 'Lamar', 'Hadi', 'Jana', 'Qasim', 'Dalia', 'Amir', 'Farah', 'Sultan', 'Zina',
 ];
 
-/* Territory grid: 24px cells over a 1920×1920 world centred on (0, 0). */
-export const GRID = { N: 80, CELL: 24, HALF: 960, SIZE: 1920 };
+/* Territory grid: 24px cells over a huge 3840×3840 world centred on (0, 0). */
+export const GRID = { N: 160, CELL: 24, HALF: 1920, SIZE: 3840 };
 
 export const TUNING = {
-  MAX_ENERGY: 160,
-  START_ENERGY: 55,
+  MAX_ENERGY: 180,
+  START_ENERGY: 60,
   DASH_COST: 12,
   DASH_CD: 1.3,
-  DASH_TIME: 0.28,
-  DASH_IMPULSE: 640,
+  DASH_TIME: 0.3,
+  DASH_IMPULSE: 520,
   SHIELD_COST: 20,
   SHIELD_CD: 4.5,
   SHIELD_TIME: 2.8,
-  SPEED: 288,
-  STEER: 9.5,
+  SPEED: 195,
+  STEER: 7.2,
   PLAYER_R: 13,
   TRAIL_STEP: 8,
   TRAIL_WIDTH: 9,
   CUT_DIST: 17,
   CLAIM_MIN_LEN: 46,
-  CLAIM_ENERGY_PER_CELL: 0.5,
-  CLAIM_ENERGY_CAP: 38,
-  CELL_DRAIN: 2.6,
-  HOME_REGEN: 5.5,
+  CLAIM_ENERGY_PER_CELL: 0.45,
+  CLAIM_ENERGY_CAP: 48,
+  CELL_DRAIN: 2.2,
+  HOME_REGEN: 6.0,
   CUT_PENALTY: 0.18,
-  RECALL_LOCK: 0.45,
-  HOME_HALF: 3, // starting plot: 6×6 cells
-  START_RADIUS: 900,
-  MIN_RADIUS: 250,
-  SHRINK_TIME: 140,
-  END_TIME: 150,
-  OUT_DRAIN: 10,
+  RECALL_LOCK: 0.5,
+  HOME_HALF: 4, // starting plot: 8×8 cells
+  START_RADIUS: 1800,
+  MIN_RADIUS: 480,
+  SHRINK_TIME: 175,
+  END_TIME: 190,
+  OUT_DRAIN: 9,
   METEOR_DAMAGE: 14,
   METEOR_CRATER: 0.7,
   ORB_VALUE: 4,
   GOLD_VALUE: 10,
-  ORB_COUNT: 120,
+  ORB_COUNT: 320,
   COMBO_WINDOW: 3.2,
-  BOT_GRACE: 2.0,
+  BOT_GRACE: 2.4,
 };
 
 export const POWERUPS = {
@@ -80,17 +80,17 @@ export const TWISTS = {
   swiftBlades: { dashCost: 9, dashCd: 0.95, color: '#6ee7ff' },
   fortress: { shieldTime: 3.7, shieldCost: 15, color: '#a5b4fc' },
   goldenHour: { goldChance: 0.22, powerEvery: 0.6, color: '#ffd166' },
-  tightArena: { startRadius: 780, shrinkTime: 120, color: '#ff8a8a' },
-  giants: { startEnergy: 82, color: '#f0abfc' },
+  tightArena: { startRadius: 1560, shrinkTime: 150, color: '#ff8a8a' },
+  giants: { startEnergy: 90, color: '#f0abfc' },
   meteorSeason: { eventEvery: 0.62, meteorCount: 2, color: '#ff9f43' },
 };
 export const TWIST_KEYS = Object.keys(TWISTS);
 
 export const DIFFICULTY = {
-  easy: { reaction: 0.5, aggression: 0.35, shieldSkill: 0.3, prediction: 0.15, dashSkill: 0.4, edgeCare: 0.72, reach: 110, greed: 86, label: 'Easy' },
-  normal: { reaction: 0.3, aggression: 0.58, shieldSkill: 0.58, prediction: 0.4, dashSkill: 0.62, edgeCare: 0.86, reach: 136, greed: 106, label: 'Normal' },
-  hard: { reaction: 0.15, aggression: 0.8, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1.0, reach: 162, greed: 126, label: 'Hard' },
-  insane: { reaction: 0.07, aggression: 0.92, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1.06, reach: 188, greed: 144, label: 'Insane' },
+  easy: { reaction: 0.55, aggression: 0.35, shieldSkill: 0.3, prediction: 0.15, dashSkill: 0.4, edgeCare: 0.72, reach: 165, greed: 125, label: 'Easy' },
+  normal: { reaction: 0.32, aggression: 0.58, shieldSkill: 0.58, prediction: 0.4, dashSkill: 0.62, edgeCare: 0.86, reach: 215, greed: 160, label: 'Normal' },
+  hard: { reaction: 0.16, aggression: 0.8, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1.0, reach: 265, greed: 200, label: 'Hard' },
+  insane: { reaction: 0.075, aggression: 0.92, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1.06, reach: 315, greed: 240, label: 'Insane' },
 };
 
 const BOT_PROFILES = ['raider', 'tactician', 'gardener', 'survivor', 'trickster'];
@@ -157,8 +157,8 @@ export class Sim {
     this.powerups = [];
     this.meteors = [];
     this.event = null;
-    this.nextEventAt = 11 + this.rng() * 6;
-    this.nextPowerAt = 4 + this.rng() * 3;
+    this.nextEventAt = 16 + this.rng() * 8;
+    this.nextPowerAt = 5 + this.rng() * 4;
     this.nextOrbId = 1;
     this.nextPowerId = 1;
     this.lastEventType = null;
@@ -245,7 +245,7 @@ export class Sim {
     if (!n) return;
     const placed = [];
     const half = TUNING.HOME_HALF;
-    const spacing = Math.min(205, Math.max(120, this.startRadius * 0.24));
+    const spacing = Math.min(330, Math.max(150, this.startRadius * 0.17));
     const maxCenter = Math.max(60, this.startRadius * 0.86 - CELL * half);
     const claimSquare = (p, gx0, gy0) => {
       let sx = 0, sy = 0, count = 0;
@@ -280,7 +280,7 @@ export class Sim {
         let hx, hy;
         if (attempt < 200) {
           const a = this.rng() * Math.PI * 2;
-          const rr = Math.sqrt(0.015 + this.rng() * 0.6) * maxCenter;
+          const rr = Math.sqrt(0.02 + this.rng() * 0.68) * maxCenter;
           hx = Math.cos(a) * rr; hy = Math.sin(a) * rr;
         } else {
           const a = pi * 2.399963 + attempt * 0.57;
@@ -448,7 +448,7 @@ export class Sim {
     return { x: bx, y: by, d: Math.sqrt(best) };
   }
 
-  _nearestOwnCell(b, x, y, maxRing = 26) {
+  _nearestOwnCell(b, x, y, maxRing = 44) {
     const cx = clamp(Math.floor((x + HALF) / CELL), 0, N - 1);
     const cy = clamp(Math.floor((y + HALF) / CELL), 0, N - 1);
     for (let r = 0; r <= maxRing; r++) {
@@ -487,12 +487,12 @@ export class Sim {
       const perpX = -dirY, perpY = dirX;
       // Distance from the bot to the edge of its own land along this direction.
       let bd = 0;
-      for (let s = 0; s <= 380; s += 20) {
+      for (let s = 0; s <= 560; s += 20) {
         const px = b.x + dirX * s, py = b.y + dirY * s;
         if (this._ownerAt(px, py) !== b.idx) { bd = s; break; }
         bd = s;
       }
-      if (bd >= 380) bd = 80;
+      if (bd >= 560) bd = 90;
       const D = (bd + depthMax * energyScale) * (0.82 + this.rng() * 0.3);
       const W = widthMax * energyScale * (0.82 + this.rng() * 0.3);
       const side = k % 2 === 0 ? 1 : -1;
@@ -525,17 +525,17 @@ export class Sim {
       if (wary > 0.2) {
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
-          if (Math.abs(e.x - b.x) > 520 && Math.abs(e.y - b.y) > 520) continue;
+          if (Math.abs(e.x - b.x) > 640 && Math.abs(e.y - b.y) > 640) continue;
           const d1 = hypot(e.x - P1.x, e.y - P1.y), d2 = hypot(e.x - P2.x, e.y - P2.y);
           const de = Math.min(d1, d2);
-          if (de < 120) score -= (1 - de / 120) * wary * (e.trail.length > 0 ? 1 : 0.55);
+          if (de < 150) score -= (1 - de / 150) * wary * (e.trail.length > 0 ? 1 : 0.55);
         }
       }
       if (score > bestScore) { bestScore = score; best = { P1, P2, D, W, gain }; }
     }
     if (!best) return null;
-    const maxTrailT = 4.4 + ai.edgeCare * 1.7 + (ai.reach > 175 ? 0.9 : 0);
-    const budget = Math.min(1650, (560 + ai.edgeCare * 560) * energyScale + best.D * 0.45 + best.W * 0.28);
+    const maxTrailT = 7.2 + ai.edgeCare * 2.8 + (ai.reach > 250 ? 1.4 : 0);
+    const budget = Math.min(2800, (880 + ai.edgeCare * 900) * energyScale + best.D * 0.45 + best.W * 0.28);
     return { wps: [best.P1, best.P2], budget, maxTrailT };
   }
 
@@ -566,11 +566,11 @@ export class Sim {
         let near = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
-          if (e.x < b.trailMinX - 72 || e.x > b.trailMaxX + 72 || e.y < b.trailMinY - 72 || e.y > b.trailMaxY + 72) continue;
+          if (e.x < b.trailMinX - 96 || e.x > b.trailMaxX + 96 || e.y < b.trailMinY - 96 || e.y > b.trailMaxY + 96) continue;
           const dt = this._distToTrail(e.x, e.y, b.trail);
           if (dt < near) near = dt;
         }
-        if (near < 78 && this.rng() < ai.shieldSkill) reason = 'trail';
+        if (near < 96 && this.rng() < ai.shieldSkill) reason = 'trail';
       }
       if (!reason && b.trail.length > 0 && !onLand) {
         const ow = this._ownerAt(b.x, b.y);
@@ -596,11 +596,11 @@ export class Sim {
       if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.25 + ai.aggression * 0.5) {
         let target = null, bestS = 1e9;
         for (const e of this.players) {
-          if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 40 || e.shield > 0 || e.aegis > 0) continue;
+          if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 60 || e.shield > 0 || e.aegis > 0) continue;
           const dd = hypot(e.x - b.x, e.y - b.y);
-          if (dd > 230 + ai.aggression * 120) continue;
+          if (dd > 360 + ai.aggression * 230) continue;
           const nt = this._nearestOnTrail(b.x, b.y, e.trail);
-          if (nt.d > 300) continue;
+          if (nt.d > 380) continue;
           const score = dd * 0.6 + nt.d * 0.5 - Math.min(110, e.trailLen * 0.1) - (e.cells > b.cells ? 35 : 0) - (ai.profile === 'raider' ? 45 : 0);
           if (score < bestS) { bestS = score; target = e; }
         }
@@ -650,8 +650,8 @@ export class Sim {
         let danger = false;
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
-          if (e.x < b.trailMinX - 66 || e.x > b.trailMaxX + 66 || e.y < b.trailMinY - 66 || e.y > b.trailMaxY + 66) continue;
-          if (this._distToTrail(e.x, e.y, b.trail) < 48 + ai.prediction * 34) { danger = true; break; }
+          if (e.x < b.trailMinX - 90 || e.x > b.trailMaxX + 90 || e.y < b.trailMinY - 90 || e.y > b.trailMaxY + 90) continue;
+          if (this._distToTrail(e.x, e.y, b.trail) < 60 + ai.prediction * 40) { danger = true; break; }
         }
         if (danger) {
           const canShield = b.shieldCd <= 0 && b.energy >= cost;
@@ -734,8 +734,8 @@ export class Sim {
     if (b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
       const dcost = this._dashCost();
       let wantDash = false;
-      if (ai.mode === 'cut' && dl > 42 && dl < 200 && b.energy >= dcost + 8 && this.rng() < 0.3 + ai.dashSkill * 0.55) wantDash = true;
-      else if (trailOn && ai.mode === 'home' && dl > 110 && b.energy >= dcost + 20 && this.rng() < ai.dashSkill * 0.5) wantDash = true;
+      if (ai.mode === 'cut' && dl > 42 && dl < 260 && b.energy >= dcost + 8 && this.rng() < 0.3 + ai.dashSkill * 0.55) wantDash = true;
+      else if (trailOn && ai.mode === 'home' && dl > 150 && b.energy >= dcost + 20 && this.rng() < ai.dashSkill * 0.5) wantDash = true;
       else if (ai.dodge && b.energy >= dcost + 12 && this.rng() < 0.35 + ai.dashSkill * 0.4) wantDash = true;
       if (wantDash) { inp.dash = true; ai.dashTryT = 0.35; }
       else ai.dashTryT = 0.14;
@@ -766,7 +766,7 @@ export class Sim {
 
   radiusAt(t = this.time) {
     const f = clamp(1 - t / this.shrinkTime, 0, 1);
-    return Math.max(105, TUNING.MIN_RADIUS + (this.startRadius - TUNING.MIN_RADIUS) * Math.pow(f, 1.15) - this.extraShrink);
+    return Math.max(200, TUNING.MIN_RADIUS + (this.startRadius - TUNING.MIN_RADIUS) * Math.pow(f, 1.15) - this.extraShrink);
   }
 
   get radius() { return this.radiusAt(this.time); }
@@ -1169,8 +1169,8 @@ export class Sim {
       return;
     }
     if (ev.type === 'collapse') {
-      if (this.radiusAt(this.time) > 118) {
-        this.extraShrink = Math.min(this.startRadius * 0.8, this.extraShrink + 7.4 * dt);
+      if (this.radiusAt(this.time) > 430) {
+        this.extraShrink = Math.min(this.startRadius * 0.82, this.extraShrink + 16 * dt);
       }
     }
     if (ev.t >= ev.dur) {
@@ -1178,7 +1178,7 @@ export class Sim {
       this.emit({ type: 'eventEnd', event: ev.type });
       this.event = null;
       this.meteors = [];
-      const every = (15 + this.rng() * 6) * (this.twist.eventEvery || 1);
+      const every = (20 + this.rng() * 8) * (this.twist.eventEvery || 1);
       this.nextEventAt = this.time + every;
     }
   }

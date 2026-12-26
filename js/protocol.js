@@ -5,7 +5,7 @@
  */
 
 export const MP = {
-  TARGET_TOTAL: 12, // humans + bots per arena (when bots are enabled)
+  TARGET_TOTAL: 16, // humans + bots per arena (when bots are enabled)
   MAX_HUMANS: 12,
   SNAP_HZ: 20,
   TICK_HZ: 60,
