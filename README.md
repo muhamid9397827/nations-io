@@ -1,181 +1,144 @@
-# NATIONS.IO — ساحة الأعلام | Flag Arena
+# NATIONS.IO — خريطة الأمم | Flag Territory Arena
 
-لعبة arena سريعة في المتصفح مستوحاة من أسلوب `.io`: تلعب بعلم دولة حقيقي، تجمع الطاقة، تندفع داخل الخصوم لتسرق طاقتهم، ترفع الدرع في اللحظة المناسبة، وتصمد داخل حلبة تتقلص حتى آخر علم.
-A fast browser `.io` arena: play as a real national flag, collect energy, dash through rivals to steal their energy, shield at the right moment and outlast everyone inside a shrinking ring.
+لعبة سيطرة على الخريطة في المتصفح بأسلوب `.io`: تلعب بعلم دولة حقيقي، تبدأ بقطعة أرض صغيرة مطبوعة بعلمك، تخرج منها ليظهر خط أثره، ثم تعود لتغلق الحلقة وتضمّ كل ما بداخلها إلى أرضك. اقطع خطوط خصومك، اقضم أرضهم، وامتلك أكبر مساحة من الخريطة قبل أن تُطبق العاصفة.
+A browser `.io` territory game: play as a real national flag, start with a small patch of land, draw a trail, close the loop to paint the map with your flag, cut rivals' trails, annex their land and own the largest share before the storm closes in.
 
-> **الحالة | Status:** النسخة المطورة منشورة على **https://muhamid9397827.github.io/nations-io/**، وخادم اللعب الجماعي المجاني يعمل على **https://nations-io-92sw.onrender.com/**. تم اختبار جولة جماعية كاملة بين متصفحين مستقلين عبر الإنترنت. تستخدم نسخة GitHub Pages خادم Render تلقائيًا؛ الخادم المجاني قد ينام بعد 15 دقيقة بلا حركة ويستغرق نحو دقيقة للاستيقاظ.
-> The developed game is live at **https://muhamid9397827.github.io/nations-io/**, with a free multiplayer server at **https://nations-io-92sw.onrender.com/**. A full online round was tested between two independent browsers. GitHub Pages connects to Render automatically; the free server sleeps after 15 idle minutes and takes about a minute to wake.
+> **الحالة | Status:** النسخة المطورة منشورة على **https://muhamid9397827.github.io/nations-io/**، وخادم اللعب الجماعي المجاني يعمل على **https://nations-io-92sw.onrender.com/**. نسخة GitHub Pages تتصل بخادم Render تلقائيًا.
+> Live at **https://muhamid9397827.github.io/nations-io/**, with the free multiplayer server at **https://nations-io-92sw.onrender.com/** (GitHub Pages connects to it automatically). The free Render service sleeps after 15 idle minutes and takes up to a minute to wake.
 
 ---
 
 ## العربية
 
-### ما الذي في اللعبة؟
+### الفكرة
 
-- **47 علمًا وطنيًا** بصيغة SVG حقيقية، بينها **علم سوريا الأخضر بثلاث نجوم حمراء** (`flags/sy.svg`). تُختار الدولة من قائمة قابلة للبحث.
-- **سولو سريع:** 12–19 علمًا في الحلبة (أنت + 11–18 خصمًا آليًا).
-- **4 مستويات صعوبة:** سهل، عادي، صعب، جنوني. الذكاء الاصطناعي يهاجم، ينسحب، يدافع، يجمع الطاقة، يرفع الدرع، يستخدم الاندفاع، ويتكيّف مع أحداث الجولة.
-- **7 تغييرات للجولة (Twists):** فيض الطاقة، شفرات سريعة، حصن، الساعة الذهبية، حلبة ضيقة، عمالقة، موسم الشهب — كل جولة تختلف قواعدها قليلًا.
-- **4 أحداث ميدانية عشوائية:** هجمة الذهب، عاصفة الشهب، إمدادات، انهيار الحلبة.
-- **4 قوى خاصة:** موجة طاقة (Surge)، أوفردرايف (سرعة واندفاع)، أيجيس (درع إضافي)، مغناطيس (جذب الكريات).
-- **حلبة تتقلص تدريجيًا** مع عقوبة استنزاف خارج الحلبة، حتى لا يعتمد الفوز على الحظ فقط.
-- **تحكم كامل:** فأرة أو WASD/الأسهم، نقرة/مسافة للاندفاع، E/Shift للدرع، P/Esc للإيقاف المؤقت — وعلى الجوال عصا افتراضية وأزرار لمس.
-- **واجهة عربية/إنجليزية** مع تبديل فوري واتجاه RTL/LTR، وضع ملء الشاشة، مؤثرات بصرية وصوتية مولّدة بـ WebAudio (بدون ملفات صوتية).
-- **إحصائيات محفوظة محليًا:** الاسم، الدولة، الصعوبة، عدد الجولات، الانتصارات، أفضل مركز، أفضل طاقة.
-- **طور الجذب (Attract mode):** معركة آلية تعمل خلف القائمة الرئيسية.
+1. **أرضك هي هويتك:** تبدأ بقطعة أرض 6×6 خلايا مطبوعة بنمط علم دولتك الحقيقي (47 علمًا، بما فيها علم سوريا الأخضر بثلاث نجوم حمراء `flags/sy.svg`).
+2. **ارسم خطًا:** عندما تخرج من أرضك يظهر خلف علمك خط متوهج بلون مميز. الخروج يستهلك الطاقة ببطء، وطاقتك تتجدد تلقائيًا وأنت فوق أرضك.
+3. **أغلق الحلقة:** عُد إلى أرضك لتغلق الحلقة؛ كل خلية محاصرة داخل الحلقة تصبح لك وتُطبع بعلمك، وتحصل على طاقة إضافية. أغلق حلقة حول أرض عدو لتقتطعها وتضمّها إليك.
+4. **اقطع خطوط الخصوم:** لمس خط خصم وهو يرسم يقطع خطه فورًا: يعود إلى حيث بدأ الرسم، يخسر 18% من طاقته، ويضيع ما كان سيضمّه.
+5. **ادرع واندفع:** الدرع (2.8 ثانية، 20 طاقة) يجعل خطك غير قابل للقطع ويصدّ الشهب. الاندفاع (12 طاقة) يمنحك سرعة لقطع خط خصم أو الهرب. الكريات الذهبية والقوى الخاصة (أوفردرايف، إيجيس، مغناطيس، دفعة طاقة) تعينك.
+6. **عاصفة وأحداث:** تتقلص الحلبة من 900 إلى 250 بكسل خلال 140 ثانية والعاصفة تلتهم الأراضي على الأطراف، وتستنزف طاقة من يبقى خارجها. الشهب تحفر فجوات محايدة في الأراضي، واندفاع الذهب يغرق الخريطة بالطاقة، وإنزال الإمدادات يوزّع قوى خاصة.
+7. **الفوز:** آخر جولة تدوم 150 ثانية (2:30). من يفقد أرضه بالكامل يُقصى. عند نهاية الوقت يفوز العلم صاحب أكبر مساحة (ثم الأعلى طاقة عند التعادل)، وإذا بقي علم واحد فقط يفوز مباشرة.
+
+### المزايا
+
+- **47 علمًا وطنيًا SVG** تُرسم أنماطها على أرض كل لاعب داخل الخريطة.
+- **4 مستويات صعوبة** (سهل، عادي، صعب، جنوني): تتحكم في سرعة رد الفعل، حجم الحلقات، جرأة الاقتحام، مهارة الدرع، والاندفاع. البوتات تخطّط حلقات للتوسّع، تنسحب عند الخطر، ترفع الدرع لحماية خطوطها، تطارد خطوط الخصوم لقطعها، وتتفادى الشهب.
+- **7 تغييرات جولة:** فيض الطاقة، شفرات سريعة، حصن، الساعة الذهبية، حلبة ضيقة، أعلام عملاقة، موسم الشهب.
+- **4 أحداث ميدانية:** اندفاع الذهب، عاصفة شهابية، إنزال إمدادات، انهيار الحلبة.
+- **4 قوى خاصة:** أوفردرايف، إيجيس، مغناطيس، دفعة طاقة.
+- **إحساس الخريطة:** خريطة مصغّرة حيّة تُظهر ألوان الأعلام، شريط ملكية يوضّح نصيب كل علم، ترتيب مباشر بنسبة الأرض (٪)، وتظليل صلب لحدود أرضك.
+- **تحكم كامل:** الفأرة (العلم يتبع المؤشر عند تحريكه) أو `WASD`/الأسهم للحركة، نقرة/`Space` للاندفاع، `E`/`Shift` للدرع، `P`/`Esc` للإيقاف. على الجوال: عصا افتراضية + زرّا اندفاع ودرع.
+- **واجهة عربية/إنجليزية** فورية مع RTL/LTR، ملء الشاشة، مؤثرات صوتية WebAudio مولّدة (بدون ملفات صوتية)، ملف شخصي وإحصائيات محفوظة محليًا (أفضل أرض، انتصارات، جولات).
+- **طور الجذب:** معركة آلية تعمل خلف القائمة الرئيسية.
 
 ### التحكم
 
 | الإجراء | الكمبيوتر | الجوال |
 |---|---|---|
-| الحركة | الفأرة (العلم يتبع المؤشر) أو `WASD` / الأسهم | العصا الافتراضية |
-| اندفاع (Dash) | نقرة على الساحة أو `Space` | زر «اندفاع» |
-| درع (Shield) | `E` أو `Shift` | زر «درع» |
+| الحركة / الرسم | الفأرة (يتبع المؤشر عند تحريكه) أو `WASD` / الأسهم | العصا الافتراضية |
+| اندفاع | نقرة على الساحة أو `Space` | زر «اندفاع» |
+| درع | `E` أو `Shift` | زر «درع» |
 | إيقاف مؤقت | `P` أو `Esc` أو زر الإيقاف | زر الإيقاف |
 
-> الاندفاع يكلّف طاقة ويستطيع سرقة طاقة الخصم عند الاصطدام به. إذا كان الخصم محميًا بدرع، يرتد المهاجم ويخسر تكلفة الاندفاع. الخروج من الحلبة يستنزف الطاقة.
-
-### التشغيل المحلي
+### التشغيل المحلي والاختبارات
 
 يتطلب **Node.js 20 أو أحدث**.
 
 ```bash
 npm install
-npm start          # التشغيل على http://localhost:8080
-# أو المنفذ الذي تختاره:
-PORT=8080 HOST=127.0.0.1 node server/server.js
+npm start          # http://localhost:8080  (PORT و HOST اختياريان)
+npm test           # 25 اختبارًا آليًا: 16 للمحاكاة + 9 للخادم
 ```
 
-- `npm start` / `npm run serve` يشغّلان `server/server.js`، ويقدّمان الملفات الثابتة + WebSocket على `/ws` + فحص الصحة `/health` من نفس العنوان.
-- على Windows (PowerShell) استخدم `npm.cmd install` و`npm.cmd start` إذا كانت سياسة التنفيذ تمنع `npm.ps1`.
-- اللعبة الفردية لا تحتاج أي خادم؛ يمكن فتح `index.html` عبر أي استضافة ثابتة (GitHub Pages مثلًا). اللعب الجماعي فقط يحتاج خادم WebSocket.
-
-### الاختبارات
-
-```bash
-npm test
-```
-
-يشغّل 24 اختبارًا آليًا (بدون متصفح):
-
-- **`tests/sim.test.mjs` (15):** حتمية المحاكاة بنفس البذرة والمدخلات، إعداد اللاعبين والأعلام، الحركة والاندفاع والدرع، السرقة والارتداد، تقلص الحلبة، الاستنزاف خارجها، الطيار الآلي، نهاية الجولة الفردية والجماعية، ترتيب المراكز، تفوق البوتات الأصعب، استخدام البوتات للقدرات، الأحداث العشوائية، وتأثيرات التغييرات والقوى.
-- **`tests/server.test.mjs` (9):** تقديم الملفات و`/health` وحجب المسارات الحساسة، تعطيل الخدمة الثابتة، ترميز البروتوكول، دورة حياة الغرف والتحقق من الأسماء والرموز وصلاحيات المضيف، إرسال اللقطات الأولية والفروقات واستجابة الخادم للمدخلات ورفض انتحال الحالة، نهاية الجولة والترتيب وإعادة اللعب وجولات متعددة، الطيار الآلي عند الانقطاع وترحيل المضيف وتنظيف الغرف، وحدود المعدل والرسائل التالفة والكبيرة.
-
-كما جرى التحقق يدويًا/آليًا في متصفح Chrome حقيقي (Playwright) من: القائمة بالعربية والإنجليزية، تبديل الاتجاه، ملء الشاشة، بدء السولو، الإيقاف المؤقت، الحركة بلوحة المفاتيح، الخروج من الحلبة، شاشة النتيجة وإعادة اللعب، الحفظ بعد التحديث، الجوال (390×844) باللمس والعصا والأزرار، وغرفتين مستقلتين في **متصفحين منفصلين** أكملتا جولة كاملة عبر WebSocket ثم إعادة اللعب ثم مغادرة المضيف واستمرار الضيف. التفاصيل في قسم «سجل التحقق» أسفل.
+- على Windows (PowerShell) استخدم `npm.cmd install` و`npm.cmd start` و`npm.cmd test` إذا منعت سياسة التنفيذ `npm.ps1`.
+- `server/server.js` يقدّم الملفات الثابتة + WebSocket على `/ws` + فحص الصحة `/health` من منفذ واحد. اللعب الفردي وحده لا يحتاج خادمًا.
+- **`tests/sim.test.mjs` (16):** إعداد اللاعبين والأراضي، الحتمية، الحركة والاندفاع والدرع، رسم الخط وإغلاق الحلقة وضمّ الخلايا، قطع الخط وإعادة العلم للقاعدة، حماية الدرع للخط، ضمّ أرض الخصم وإقصاؤه، تقلص الحلبة وتآكل الأطراف، الطاقة والتجدد والاستدعاء عند نفادها، الطيار الآلي، نهاية السولو، الترتيب عند التعادل، تفوّق البوتات الأصعب، جولة كاملة للبوتات، الأحداث والشهب، قواعد التغييرات السبعة، وتأثيرات القوى.
+- **`tests/server.test.mjs` (9):** تقديم الملفات و`/health` وحجب المسارات، تعطيل الخدمة الثابتة، ترميز البروتوكول (24 حقلًا للاعب + الكريات)، دورة الغرف والتحقق، اللقطة الكاملة للخريطة والأخطاء المرسلة على شكل فروقات خلايا ومطابقة عدد الخلايا لكل علم، رفض انتحال الحالة، نهاية الجولة والترتيب وإعادة اللعب، الطيار الآلي وترحيل المضيف وتنظيف الغرف، وحدود المعدل والرسائل التالفة.
 
 ### اللعب مع الأصدقاء (الوضع الجماعي)
 
-1. شغّل الخادم (محليًا أو على استضافة مجانية) وتأكد أن `/health` يرجع `{ "ok": true }`.
-2. من القائمة اختر **«العب مع أصدقائك»** → **إنشاء غرفة**. ستظهر لك:
-   - رمز غرفة من 6 أحرف،
-   - رابط دعوة بالشكل `https://موقعك/?room=ABCD23` (ويضيف `&server=wss://...` تلقائيًا إذا كان خادم اللعب على نطاق مختلف).
-3. أرسل الرمز أو الرابط لصديقك. عند فتح الرابط ينضم تلقائيًا إلى اللوبي بعد فحص الخادم.
-4. المضيف فقط يستطيع تفعيل/تعطيل إكمال المقاعد ببوتات (12 مشاركًا إجمالًا افتراضيًا)، بدء الجولة، وإعادة الجميع للغرفة بعد النهاية.
-5. أثناء الجولة: **الخادم هو المرجع**. العميل يرسل نوايا حركة/اندفاع/درع فقط، والخادم يحاكي الفيزياء والسرقات والإقصاء والنتيجة بتردد 60 هرتز ويرسل لقطات مختصرة بتردد 20 هرتز. العميل يُداخل الحركة بتأخير 90 مللي ثانية.
-6. إذا انقطع لاعب أثناء الجولة يستمر علمه **بالطيار الآلي**؛ وإذا غادر المضيف ينتقل دوره لأول لاعب متبقٍ. عند مغادرة آخر لاعب تُحذف الغرفة.
-7. عند نهاية الجولة تظهر النتيجة وترتيب الغرفة، وزر «العودة للغرفة» يعيد الجميع إلى اللوبي لجولة جديدة ببذرة جديدة.
+1. شغّل الخادم محليًا أو استخدم الخادم العام `wss://nations-io-92sw.onrender.com/ws`.
+2. من القائمة اختر **«العب مع أصدقائك» → إنشاء غرفة**. يظهر رمز من 6 أحرف ورابط دعوة بالشكل `https://…/?room=ABCD23` (ويضيف `&server=wss://…` تلقائيًا إذا كان الخادم على نطاق مختلف).
+3. أرسل الرابط لصديقك؛ عند فتحه ينضم تلقائيًا إلى الغرفة. المضيف فقط يبدّل البوتات (12 مشاركًا إجمالًا)، يبدأ الجولة، ويعيد الجميع للغرفة بعد النهاية.
+4. **الخادم هو المرجع:** العملاء يرسلون اتجاه الحركة وطلبات الاندفاع/الدرع فقط. الخادم يحاكي كل شيء بتردد 60 هرتز (أرض، خطوط، سرقات، إقصاءات، طاقة) ويرسل 20 لقطة/ثانية: اللاعبين، الخطوط، الكريات، والشجرة الكاملة عند بداية الجولة ثم **فروقات خلايا الأرض** فقط. العميل يُداخل حركة اللاعبين بتأخير 90 مللي ثانية ويعرض الأرض فور وصول الفروقات.
+5. إذا انقطع لاعب أثناء الجولة يُقاد علمه بالذكاء الاصطناعي؛ وإذا غادر المضيف ينتقل دوره للاعب التالي. عند مغادرة آخر لاعب تُحذف الغرفة.
+6. عند النهاية تظهر النتيجة (أكبر أرض، أفضل حصة، خلايا ضممتها/اقتطعتها، خطوط قطعت، زمن الصمود) وترتيب الغرفة، وزر «العودة للغرفة» يعيد الجميع إلى اللوبي ببذرة جديدة.
 
-**ملاحظات:**
-- يمكن تغيير عنوان الخادم من حقل «عنوان الخادم» داخل نافذة اللعب الجماعي أو عبر `?server=wss://your-server.example/ws`، ويُحفظ في `localStorage` باسم `nations.server`.
-- الحد الأدنى لمشاركين: إما لاعبان بشريان، أو لاعب واحد مع تفعيل البوتات. لا يمكن للاعب واحد البدء والبوتات متوقفة.
-- لا تضع مفاتيح أو كلمات مرور في الكود؛ الخادم لا يخزّن أي أسرار ولا يحتاج قاعدة بيانات.
+### النشر المجاني والقيود
+
+- **GitHub Pages (الحالي):** يستضيف الملفات الثابتة واللعب الفردي، ولا يدعم WebSocket. نسخة الصفحة تتصل تلقائيًا بخادم اللعب العام `wss://nations-io-92sw.onrender.com/ws` (ويمكن تغييره من حقل «عنوان الخادم» أو عبر `?server=wss://…`، ويُحفظ في `localStorage` باسم `nations.server`).
+- **Render Free (الحالي):** الخدمة `nations-io` تعمل من المستودع نفسه: `npm ci --omit=dev` ثم `node server/server.js` مع فحص صحة `/health`، والخطة `free`. الحدود: 750 ساعة تشغيل شهريًا لكل مساحة عمل، **نوم بعد 15 دقيقة بلا حركة واردة** (~دقيقة للاستيقاظ عند أول اتصال)، و`render.yaml` جاهز لإعادة الإنشاء.
+- **بدائل مجانية:** Fly.io (رصيد شهري محدود، يتطلب بطاقة غالبًا) وCloudflare Workers + Durable Objects (يدعم WebSocket لكن يتطلب نقل منطق الغرف من Node/`ws`). لم تُشترَ أي خدمة مدفوعة.
 
 ### البنية
 
 ```text
-index.html            واجهة القائمة، HUD، الإيقاف، النتيجة، نافذة اللعب الجماعي
+index.html            القائمة، HUD (شريط الملكية، الخريطة المصغّرة)، الإيقاف، النتيجة، نوافذ الشرح واللعب الجماعي
 style.css             تنسيق متجاوب (كمبيوتر/جوال) + RTL/LTR
-game.js               منطق المتصفح: الملف الشخصي، السولو، الجوال، عميل اللعب الجماعي
+game.js               منطق المتصفح: الملف الشخصي، السولو، الجوال، عميل اللعب الجماعي واستقبال فروقات الأرض
 flags/*.svg           47 علمًا وطنيًا (بما فيها flags/sy.svg)
-js/sim.js             محاكاة مشتركة حتمية: بوتات، تغييرات، قوى، أحداث، تقلص الحلبة
-js/render.js          عرض Canvas، كاميرا، جزيئات ومؤثرات
+js/sim.js             المحاكاة الحتمية المشتركة: شبكة 80×80، رسم الخطوط، flood-fill للضمّ، القطع، البوتات، التغييرات، القوى، الأحداث
+js/render.js          عرض Canvas: أرض مطبوعة بالأعلام على canvas منفصل، حدود، خطوط، أعلام، جزيئات، خريطة مصغّرة
 js/audio.js           مؤثرات WebAudio إجرائية
-js/i18n.js            نصوص عربية/إنجليزية (213 مفتاحًا لكل لغة)
-js/flags.js           قائمة الدول ومسارات الأعلام
+js/i18n.js            نصوص عربية/إنجليزية
+js/flags.js           قائمة الدول وألوانها ومسارات الأعلام
 js/protocol.js        ثوابت وترميز بروتوكول اللعب الجماعي
-js/net.js             عميل WebSocket + دوال عنوان الخادم
-server/server.js      خادم HTTP + WebSocket موثوق للغرف (Node + ws)
+js/net.js             عميل WebSocket + عنوان الخادم العام
+server/server.js      خادم HTTP + WebSocket موثوق للغرف
 tests/*.test.mjs      اختبارات node:test للمحاكاة والخادم
-render.yaml           وصف نشر مجاني على Render (اختياري)
+render.yaml           وصف خدمة Render المجانية
 ```
-
-### النشر المجاني والقيود | Free hosting & limits
-
-> **مهم:** GitHub Pages استضافة **ثابتة**؛ لا تستطيع تشغيل WebSocket. لذلك:
-> - النشر على GitHub Pages يجعل **السولو والقائمة** يعملان لكل الزوار مباشرة.
-> - الخادم الخارجي المجاني الحالي هو **Render Free**: `wss://nations-io-92sw.onrender.com/ws`، وتستخدمه نسخة GitHub Pages افتراضيًا. يمكن تجاوزه عبر `?server=wss://...` أو حقل الخادم. لا توجد أي خدمة مدفوعة مفعّلة.
-
-خيارات مجانية واقعية (الحدود تتغير — تحقق من الصفحات الرسمية قبل الاعتماد):
-
-| الخيار | ملاءمة الخادم الحالي | القيود الأساسية |
-|---|---|---|
-| **Render Free** (الأسهل: `render.yaml` جاهز) | ✅ يعمل مباشرة: Node + WebSocket + الملفات الثابتة من عنوان واحد (`wss://<service>.onrender.com/ws`) | 750 ساعة تشغيل/شهر لكل مساحة عمل، 512 ميجابايت، **ينام بعد 15 دقيقة بلا حركة واردة** (رسائل WebSocket تُحسب حركة)، ويستغرق الاستيقاظ ~دقيقة |
-| **Fly.io Free** | ✅ يعمل عبر `fly launch` / `fly deploy` (يحتاج `flyctl`) | خطة Free تمنح رصيد استخدام شهري (~5$ بعد إضافة بطاقة؛ الحساب الجديد يبدأ برصيد ترحيبي أصغر)، حتى 3 أجهزة. **يتطلب بطاقة** وقد يتحول لخطة مدفوعة تلقائيًا عند تجاوز الرصيد — راجع الشروط الحالية قبل الإضافة |
-| **Cloudflare Workers + Durable Objects** | ⚠️ ليس بديلًا مباشرًا: يحتاج نقل منطق الغرف من Node/`ws` إلى Durable Objects | خطة Free تدعم WebSocket مع SQLite-backed Durable Objects ضمن حصص؛ الحدود والحصص تتغير، والمنفذ الحالي غير جاهز لها |
-| GitHub Pages | ✅ للواجهة والسولو فقط | لا WebSocket، لا كود خادم |
-
-**خطوات نشر مقترحة (بدون تنفيذ مدفوع):**
-1. **GitHub Pages:** Settings → Pages → Source: `Deploy from a branch` → `main` / `/ (root)`.
-2. **الخادم المجاني (Render):** Render → New → Blueprint → اختر المستودع (سيقرأ `render.yaml`) أو Web Service بالإعدادات: Build `npm ci --omit=dev`، Start `node server/server.js`، Health `/health`. بعد النشر افتح `https://<service>.onrender.com/health` ثم `https://<service>.onrender.com/` — هذه الواجهة تعمل مع السولو واللعب الجماعي من نفس العنوان.
-3. **ربط GitHub Pages بخادم Render:** في نافذة اللعب الجماعي ضع `wss://<service>.onrender.com/ws` في حقل «عنوان الخادم» مرة واحدة، أو شارك روابط دعوة تحتوي `&server=wss://<service>.onrender.com/ws` (تنشئها اللعبة تلقائيًا عندما يكون الخادم على نطاق مختلف). تذكّر أن أول طلب بعد نوم الخادم قد يتأخر ~دقيقة.
 
 ### الأمان والنزاهة
 
-- الخادم لا يثق بأي إحداثيات أو طاقة أو نقاط يرسلها العميل؛ المدخلات الوحيدة المقبولة هي اتجاه الحركة وطلب اندفاع/درع.
-- حدود معدل لكل اتصال، حد أقصى لحجم الرسالة (4096 بايت)، تجاهل الرسائل التالفة/غير المعروفة، وحجب المسارات الحساسة (`server/`, `tests/`, `node_modules/`, `.git/`, `.env`).
-- رموز الغرف غير الصالحة، والأسماء المكرّرة (بدون حساسية لحالة الأحرف)، والانضمام لغرفة بدأت جولة تُرفض برسائل خطأ واضحة.
-- ملفات الأسرار (`.env` وغيرها) مستثناة في `.gitignore`؛ لا يوجد أي مفتاح في المستودع.
+- الخادم لا يثق بأي إحداثيات أو أرض أو طاقة يرسلها العميل؛ المدخلات المقبولة هي اتجاه الحركة وطلب اندفاع/درع فقط، والخريطة كلها تُحسب على الخادم.
+- حد لمعدل الرسائل لكل اتصال، حد أقصى لحجم الرسالة (4096 بايت)، تجاهل الرسائل التالفة، وحجب المسارات الحساسة (`server/`, `tests/`, `node_modules/`, `.git/`, `.env`).
+- التحقق من رموز الغرف والأسماء الفريدة، ومنع الانضمام لغرفة بدأت، وتنظيف الغرف الفارغة. لا توجد أسرار أو مفاتيح في المستودع.
 
 ---
 
 ## English
 
-NATIONS.IO is a fast, competitive browser flag-arena game. You play as a real national flag (47 SVG flags, including the green Syrian flag with three red stars), gather energy, dash through opponents to steal their energy, shield at the right moment, and survive the shrinking ring. Every round picks a twist and random field events so matches feel different; difficulty (Easy / Normal / Hard / Insane) changes how aggressively smart bots hunt, retreat, defend and collect.
+NATIONS.IO is a fast territory-control `.io` game. Every player is a real national flag (47 SVG flags, including the green Syrian flag with three red stars). You start with a small 6×6 plot painted with your flag. Step off your land and you draw a glowing trail in your side colour; return to your own land to close the loop — every enclosed cell becomes yours, painted with your flag. Touch a rival's trail to snap it and send them back to base. Close loops around enemy land to annex it. Hold the largest share of the map before the storm closes in.
 
-### Features
+### How a round plays
 
-- Solo arena with 12–19 flags (you + 11–18 bots), 4 difficulties, 7 round twists, 4 random events and 4 power-ups.
-- Desktop controls (mouse-follow or WASD/arrows, Click/Space = dash, E/Shift = shield, P/Esc = pause) and mobile controls (virtual joystick + dash/shield buttons).
-- Arabic and English UI with instant RTL/LTR switching, fullscreen toggle, procedural WebAudio sound effects, canvas visuals, local profile stats and an attract-mode bot battle behind the menu.
-- Real multiplayer rooms over WebSocket: 6-character room codes, invite links (`?room=CODE`, with `&server=` when the game server is on another origin), lobby with host controls (bots on/off, start, rematch), 12-flag arenas and room win tracking.
+- **Movement / drawing:** mouse-follow, WASD/arrows or the mobile joystick. Energy slowly drains while drawing and recharges on your own land.
+- **Dash** (12 energy): a speed burst to reach a trail, cut a rival or escape. **Shield** (20 energy): makes your trail uncuttable and blocks meteors for 2.8 s.
+- **Getting cut:** if an enemy touches your trail while you are unshielded, your trail breaks, you are recalled to where you started drawing and lose 18% of your energy.
+- **Losing land:** a flag that loses every cell (annexed or eroded by the storm) is eliminated. When the 2:30 clock runs out, the flag with the most land wins (energy breaks ties); last flag standing also wins.
+- **Storm & events:** the ring shrinks from 900 to 250 px over 140 s and erodes land on the rim. Random events (gold rush, meteor storm with craters, resupply, arena collapse) and 7 round twists keep every match different. Fuel orbs and 4 power-ups (overdrive, aegis, magnet, surge) support aggressive plays.
+- **Bots:** four difficulties (easy / normal / hard / insane) control reaction time, loop size, greed, shield skill, dash use and how eagerly bots hunt rival trails. They expand with planned loops, abort loops and sprint home when a rival approaches their trail, shield threatened trails, cut exposed trails and dodge meteor zones.
 
-### Run locally
+### Run & test locally
 
 Requires Node.js 20+.
 
 ```bash
 npm install
-npm start            # http://localhost:8080  (PORT=8080 HOST=127.0.0.1 by default)
-npm test             # 24 automated tests: 15 simulation + 9 server
+npm start            # http://localhost:8080 (PORT / HOST optional)
+npm test             # 25 automated tests: 16 simulation + 9 server
 ```
 
-`server/server.js` serves the static game, the `/ws` WebSocket endpoint and `/health` from one port. The static game alone can also be hosted on any static host (e.g. GitHub Pages); only multiplayer needs the Node server.
+`tests/server.test.mjs` starts a real HTTP + WebSocket server on an ephemeral port and checks static serving, path blocking, health, protocol tuples (24-field player tuple including land cells), room lifecycle, the full map snapshot, cell-delta territory diffs that reconstruct every flag's live cell count, server-validated input, round end, rematch, host migration, autopilot and rate limits.
 
 ### Multiplayer architecture
 
-- `js/sim.js` is a deterministic, pure-JS simulation shared by solo browser play and the authoritative Node server.
-- Clients send only input intents (`x`, `y`, `dash`, `shield`). The server runs the simulation at 60 Hz, validates actions (costs, cooldowns, shield blocks, steals, ring drain), and broadcasts compact 20 Hz snapshots with delta-encoded orbs. Clients interpolate with a 90 ms delay.
-- Disconnected humans are piloted by the built-in AI for the rest of the round; host role migrates to the next member; empty rooms are destroyed; late joins to a running round are rejected; duplicate names (case-insensitive) are rejected; rate limits and payload limits protect the server.
-- `render.yaml` deploys the complete game + room server as one free Render web service.
+- `js/sim.js` is the deterministic, DOM-free simulation shared by solo play and the authoritative Node server. The world is an 80×80 grid of 24 px cells inside a 1920 px square; claims use a flood fill bounded by the player's own cells, rasterised trail and the storm ring.
+- Clients send only input intents (`x`, `y`, `dash`, `shield`). The server ticks at 60 Hz and broadcasts 20 Hz snapshots: interpolated player tuples, trail polylines, orbs/power-ups/meteors/events and compact `[cellIndex, ownerCode, …]` territory deltas; the full territory grid is sent once on round start. Clients interpolate movement with a 90 ms delay and apply territory deltas immediately.
+- Renderer: territory is painted into an offscreen 1:1 world canvas using seamless flag-tile patterns (only changed cells repaint), bordered per owner, with trails, waving flag heads, a live minimap and an ownership bar in the HUD.
+- Invite links `?room=CODE[&server=wss://…]`, 6-character room codes, host controls (bots on/off, start, back to lobby), room wins across rounds (humans only), disconnected players on autopilot, host migration and empty-room cleanup.
 
-### Free hosting & limits
+### Hosting status
 
-GitHub Pages cannot host WebSockets; it serves the solo game and UI only. Replace it with, or point it at, a free WebSocket-capable host:
+- **GitHub Pages** serves the static client at https://muhamid9397827.github.io/nations-io/ and points to the public WebSocket server by default (`PUBLIC_SERVER_URL` in `js/net.js`). GitHub Pages itself cannot host WebSockets.
+- **Render Free** runs the included Node server (static files + `/ws` + `/health`) from `main` as service `nations-io` → https://nations-io-92sw.onrender.com/. Limits: 750 free instance-hours per workspace per month, sleeps after 15 minutes without inbound traffic (~1 minute cold start). `render.yaml` recreates the service.
+- Alternatives (not deployed): Fly.io free allowance (card likely required) or Cloudflare Workers + Durable Objects (requires porting the Node/`ws` room server). No paid service has been purchased or configured.
 
-- **Render Free** — easiest, works with the included Node server and `render.yaml`; 750 instance-hours/month per workspace, 512 MB, sleeps after 15 minutes without inbound traffic (WebSocket messages count as traffic), ~1 minute cold start.
-- **Fly.io Free** — works with `flyctl`; monthly usage allowance (new accounts start with a small welcome credit; full ~$5/month allowance requires adding a card), up to 3 Machines. Card required and overages can move you to paid — check current terms.
-- **Cloudflare Workers + Durable Objects** — free plan supports WebSockets, but the current Node/`ws` room server would need to be ported to Durable Objects; not a drop-in replacement.
+### Verification log
 
-Point the static client at a deployed server through the “Server address” field (`wss://your-server.example/ws`) or `?server=wss://your-server.example/ws`. No paid service has been purchased or configured.
-
----
-
-## سجل التحقق | Verification log
-
-- `npm.cmd test` → **24/24 passing** (simulation determinism, difficulty scaling, dash/steal/shield rules, ring shrink, twists, events, solo end, finish placements; server HTTP/health, static path blocking, protocol, lobby/validation, snapshots/input integrity, round end/rematch, autopilot/host migration/cleanup, rate limits).
-- Browser E2E via Playwright + real Chrome (desktop 1440×900 and mobile 390×844 with touch):
-  - Menu in Arabic (RTL) and English (LTR), fullscreen on/off, how-to-play modal, country search, profile persistence after reload.
-  - Solo: start, pause/resume freezing the timer, keyboard movement out of the ring, dash/shield input, elimination → result screen → play again, pause → quit to menu, stats saved.
-  - Mobile: no horizontal overflow, touch controls visible, virtual joystick moves the flag, dash/shield buttons cost energy, pause → quit.
-  - Multiplayer in **two separate browser instances**: room creation, guest auto-join via invite link, host-only controls, bots toggle propagation, server-accepted movement, synced countdown, 16-second round end on both clients, validated results, guest rematch guard, host return-to-lobby, second round start, host leave (guest stays in round; server still reports 1 room / 1 player), guest leave (room cleaned up), **zero console or network errors**.
-- Browser tests are development checks kept outside the repository (the repo's `npm test` suite needs no browser). The developed version was pushed with GitHub CLI and deployed to GitHub Pages from `main` / root. The free Render service `https://nations-io-92sw.onrender.com/` passed a full 172-second public multiplayer E2E round between two independent browsers, including invite auto-join, host-only controls, authoritative movement, synchronized results, rematch, host migration and room cleanup, with zero console/network errors.
+- `npm.cmd test` → **25/25 passing** (16 simulation + 9 server), run twice back-to-back.
+- Browser E2E (Playwright + real Chrome, desktop 1440×900 and mobile 390×844 with touch): menu in Arabic/English with the new territory copy, fullscreen, how-to, country search, profile persistence, solo start, ownership bar segments, live minimap, pause/resume freeze, holding a key leaves the plot and draws a trail, storm warning outside the ring, result screen with land stats after the 150 s round, play again, pause language toggle, mobile joystick drawing and touch dash/shield energy costs — zero console/network errors.
+- Multiplayer E2E in two independent browsers (16 s test server, then the public Render server): room creation, invite-link auto-join, host-only controls, bots toggle propagation, synchronized timers, server-streamed trails while holding a key, result screens with map share and room scores, guest rematch guard, host return to lobby, second round, host leave with guest staying in the round, room cleanup, zero errors.
+- First browser checks and commits were done locally; `git push` and Render deploys use the GitHub CLI with the authenticated account `muhamid9397827`.

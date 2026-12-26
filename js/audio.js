@@ -159,6 +159,15 @@ export class Sfx {
       case 'tick':
         this._tone({ freq: 760, dur: 0.05, type: 'square', vol: 0.045, lp: 1800 });
         break;
+      case 'claim':
+        this._tone({ freq: NOTE(2 + combo), endFreq: NOTE(9 + combo), dur: 0.12, type: 'triangle', vol: 0.11 });
+        this._tone({ freq: NOTE(9 + combo), endFreq: NOTE(14 + combo), dur: 0.16, type: 'sine', vol: 0.08, delay: 0.07 });
+        this._noise({ freq: 500, endFreq: 2400, dur: 0.2, vol: 0.07, delay: 0.02 });
+        break;
+      case 'cut':
+        this._tone({ freq: 980, endFreq: 240, dur: 0.16, type: 'sawtooth', vol: 0.08, lp: 2000 });
+        this._noise({ freq: 2600, endFreq: 500, dur: 0.16, vol: 0.15, q: 1.8 });
+        break;
       case 'combo':
         this._tone({ freq: NOTE(12 + combo), endFreq: NOTE(19 + combo), dur: 0.14, type: 'triangle', vol: 0.11 });
         break;

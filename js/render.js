@@ -1,12 +1,17 @@
 /*
- * NATIONS.IO canvas renderer: arena, flags, shields, orbs, power-ups, meteors and FX.
- * Works with a Sim instance (solo / attract) or a snapshot-backed scene (multiplayer).
+ * NATIONS.IO canvas renderer: flag-territory map, trails, waving flag heads,
+ * orbs, power-ups, meteors and FX. Works with a Sim instance (solo / attract)
+ * or a snapshot-backed scene (multiplayer).
  */
-import { FLAG_IMAGES, flagPath } from './flags.js';
+import { FLAG_IMAGES, flagPath, countryColor } from './flags.js';
+import { GRID } from './sim.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
+
+const GN = GRID.N, GCELL = GRID.CELL, GHALF = GRID.HALF, GSIZE = GRID.SIZE;
+const TILE_W = 132, TILE_H = 88;
 
 export const THEMES = [
   {
@@ -56,6 +61,12 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+function hexA(hex, a) {
+  const h = hex.replace('#', '');
+  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+
 function makeOrbSprite(color, inner = '#ffffff') {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
@@ -72,12 +83,6 @@ function makeOrbSprite(color, inner = '#ffffff') {
   return c;
 }
 
-function hexA(hex, a) {
-  const h = hex.replace('#', '');
-  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
-}
-
 function makePowerSprite(type) {
   const c = document.createElement('canvas');
   c.width = c.height = 80;
@@ -86,7 +91,6 @@ function makePowerSprite(type) {
   const glow = x.createRadialGradient(40, 40, 4, 40, 40, 39);
   glow.addColorStop(0, hexA(col, 0.5)); glow.addColorStop(0.5, hexA(col, 0.18)); glow.addColorStop(1, hexA(col, 0));
   x.fillStyle = glow; x.fillRect(0, 0, 80, 80);
-  // Hexagonal core
   x.beginPath();
   for (let i = 0; i < 6; i++) {
     const a = -Math.PI / 2 + i * Math.PI / 3;
@@ -127,20 +131,27 @@ export class Renderer {
       tempGold: makeOrbSprite('#ffe08a', '#fff8dd'),
     };
     for (const k of Object.keys(POWER_COLORS)) this.sprites['pw_' + k] = makePowerSprite(k);
-    this.flags = {};
     this.fx = [];
     this.rings = [];
     this.texts = [];
-    this.trails = [];
     this.flashColor = '#ffffff';
     this.flashAlpha = 0;
     this.shakeAmp = 0;
-    this.cam = { x: 0, y: 0, zoom: 0.9, snap: true };
+    this.cam = { x: 0, y: 0, zoom: 0.85, snap: true };
     this.theme = THEMES[1];
     this.seedHash = 1;
     this.time = 0;
     this.attract = true;
-    this.visibleIds = new Set();
+
+    // Territory map rendered to an offscreen 1:1 world canvas; only changed cells repaint.
+    this.terrCanvas = document.createElement('canvas');
+    this.terrCanvas.width = GSIZE; this.terrCanvas.height = GSIZE;
+    this.tctx = this.terrCanvas.getContext('2d');
+    this.terrOwner = new Int16Array(GN * GN).fill(-1);
+    this.terrSig = '';
+    this._tiles = new Map();
+    this._patterns = new Map();
+
     this._boundResize = () => this.resize();
     window.addEventListener('resize', this._boundResize);
     window.addEventListener('orientationchange', this._boundResize);
@@ -159,17 +170,18 @@ export class Renderer {
 
   reset(seed, snap = true) {
     this.seedHash = hashSeed(seed);
-    this.fx.length = 0; this.rings.length = 0; this.texts.length = 0; this.trails.length = 0;
+    this.fx.length = 0; this.rings.length = 0; this.texts.length = 0;
     this.flashAlpha = 0; this.shakeAmp = 0;
+    this.terrOwner.fill(-1);
+    this.terrSig = '';
+    this.tctx.clearRect(0, 0, GSIZE, GSIZE);
+    this._patterns.clear();
+    this._tiles.clear();
     if (snap) this.cam.snap = true;
   }
 
   shake(amount) { this.shakeAmp = Math.min(22, Math.max(this.shakeAmp, amount)); }
   flash(color, alpha) { this.flashColor = color; this.flashAlpha = Math.max(this.flashAlpha, alpha); }
-
-  screenToWorld(sx, sy) {
-    return { x: this.cam.x + (sx - this.W / 2) / this.cam.zoom, y: this.cam.y + (sy - this.H / 2) / this.cam.zoom };
-  }
 
   /* ------------------------------------------------------------- FX spawners */
   burst(x, y, color, n = 10, speed = 220, size = 3, life = 0.5) {
@@ -220,13 +232,40 @@ export class Renderer {
           }
           break;
         }
+        case 'claim': {
+          const mine = isLocal(e.id);
+          const n = Math.min(26, 8 + e.cells * 0.5);
+          this.ring(e.x, e.y, 16, Math.min(170, 46 + e.cells * 1.6), mine ? '#9dffe6' : '#ffffff', 0.55, mine ? 4 : 2.5);
+          if (mine) {
+            this.burst(e.x, e.y, '#a8ffe2', Math.round(n), 300, 3.2, 0.7);
+            if (e.stolen > 0) this.burst(e.x, e.y, '#ffd166', Math.round(Math.min(18, 6 + e.stolen * 0.5)), 260, 3, 0.65);
+            this.text(e.x, e.y - 26, `+${e.cells}`, '#b6ffe9', 20, 1.0);
+            if (e.stolen > 0) this.text(e.x, e.y - 52, e._stolenText || '', '#ffe08a', 14, 1.05);
+            this.flash('#7dffcf', 0.07); this.shake(3 + Math.min(7, e.cells * 0.08));
+          }
+          break;
+        }
+        case 'cut': {
+          const mine = isLocal(e.id), byMe = isLocal(e.by);
+          const col = byMe ? '#8dffd2' : '#ff9aa8';
+          this.burst(e.x, e.y, col, mine ? 20 : 9, 330, 3.4, 0.6);
+          this.ring(e.x, e.y, 10, mine ? 110 : 60, col, 0.42, 3.5);
+          if (byMe) {
+            this.text(e.x, e.y - 30, e._cutByText || 'CUT', '#8dffd2', 17, 0.85);
+            this.flash('#7dffcf', 0.06); this.shake(4);
+          } else if (mine) {
+            this.text(e.x, e.y - 32, e._cutText || '', '#ff8fa3', 20, 1.05);
+            this.flash('#ff5b78', 0.24); this.shake(13);
+          }
+          break;
+        }
         case 'dash': {
           if (isLocal(e.id)) this.streaks(e.x, e.y, e.dx, e.dy, '#a5f3ff', 9);
-          else this.streaks(e.x, e.y, e.dx, e.dy, 'rgba(180,220,255,0.55)', 4);
+          else this.streaks(e.x, e.y, e.dx, e.dy, 'rgba(180,220,255,0.5)', 4);
           break;
         }
         case 'shield': {
-          if (isLocal(e.id)) { this.ring(e.x, e.y, 24, 84, '#5ee7ff', 0.5, 3); this.text(e.x, e.y - 44, 'SHIELD', '#a7f3ff', 12, 0.65); }
+          if (isLocal(e.id)) { this.ring(e.x, e.y, 26, 86, '#5ee7ff', 0.5, 3); this.text(e.x, e.y - 48, e._shieldText || 'SHIELD', '#a7f3ff', 13, 0.65); }
           break;
         }
         case 'block': {
@@ -234,29 +273,7 @@ export class Renderer {
           this.burst(e.x, e.y, '#c7f7ff', 10, 260, 2.6, 0.45);
           if (isLocal(e.id) || isLocal(e.by)) {
             this.text(e.x, e.y - 34, e._blockText || '', '#c7f7ff', 14, 0.7);
-            this.shake(5);
-          }
-          break;
-        }
-        case 'clash': {
-          this.burst(e.x, e.y, '#ffd166', 14, 320, 3, 0.45);
-          this.ring(e.x, e.y, 12, 70, '#ffd166', 0.35, 3);
-          this.text(e.x, e.y - 36, e._clashText || '', '#ffe4a3', 14, 0.7);
-          this.shake(7);
-          break;
-        }
-        case 'steal': {
-          const mine = isLocal(e.id), hurt = isLocal(e.victim);
-          this.burst(e.x, e.y, '#ffd166', mine || hurt ? 18 : 7, 320, 3.2, 0.55);
-          this.ring(e.x, e.y, 10, 74, mine ? '#7dffcf' : '#ffd166', 0.38, 3.5);
-          if (mine) {
-            this.text(e.x, e.y - 34, `+${e.amount}`, '#8dffd2', 20, 0.95);
-            this.flash('#7dffcf', 0.1); this.shake(6);
-          } else if (hurt) {
-            this.text(e.x, e.y - 34, `-${e.amount}`, '#ff7b8f', 21, 0.95);
-            this.flash('#ff5b78', 0.26); this.shake(14);
-          } else {
-            this.text(e.x, e.y - 30, `-${e.amount}`, '#ffb3bf', 12, 0.65);
+            this.shake(3);
           }
           break;
         }
@@ -266,7 +283,7 @@ export class Renderer {
           this.ring(e.x, e.y, 18, 150, '#ffffff', 0.6, 4);
           this.ring(e.x, e.y, 10, 96, '#ff8a9c', 0.5, 3);
           const d = Math.hypot(e.x - this.cam.x, e.y - this.cam.y);
-          this.shake(clamp(18 - d / 60, 3, 16));
+          this.shake(clamp(18 - d / 60, 2, 16));
           break;
         }
         case 'power': {
@@ -302,44 +319,184 @@ export class Renderer {
           this.burst(e.x, e.y, '#c7f7ff', 12, 260, 3, 0.5);
           break;
         }
+        case 'end': break;
         default: break;
       }
     }
     if (localSound && sfx) sfx.play(localSound.name, { combo: localSound.combo });
   }
 
+  /* ---------------------------------------------------------- territory map */
+
+  _flagTile(country) {
+    let tile = this._tiles.get(country);
+    if (tile) return tile;
+    tile = document.createElement('canvas');
+    tile.width = TILE_W; tile.height = TILE_H;
+    const c = tile.getContext('2d');
+    const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
+    if (img && img.complete && img.naturalWidth > 0) {
+      c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.drawImage(img, 0, 0, TILE_W, TILE_H);
+    } else {
+      c.fillStyle = countryColor(country); c.fillRect(0, 0, TILE_W, TILE_H);
+    }
+    this._tiles.set(country, tile);
+    return tile;
+  }
+
+  _pattern(country, players) {
+    let pat = this._patterns.get(country);
+    if (pat) return pat;
+    // If flags were not decoded yet, fall back to a soft colour so the map is never blank.
+    let ready = true;
+    const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
+    if (!img || !img.complete || img.naturalWidth === 0) ready = false;
+    try {
+      pat = ready ? this.tctx.createPattern(this._flagTile(country), 'repeat') : null;
+    } catch (e) { pat = null; }
+    if (pat) this._patterns.set(country, pat);
+    return pat;
+  }
+
+  _territoryOf(scene) {
+    if (scene.territory && scene.territory.owner) return scene.territory;
+    if (scene.owner) return { owner: scene.owner };
+    return null;
+  }
+
+  _syncTerritory(scene) {
+    const terr = this._territoryOf(scene);
+    if (!terr) return false;
+    const players = scene.players || [];
+    let sig = '';
+    for (let i = 0; i < players.length; i++) sig += (players[i].country || '') + ',';
+    if (sig !== this.terrSig) {
+      this.terrSig = sig;
+      this.terrOwner.fill(-1);
+      this.tctx.clearRect(0, 0, GSIZE, GSIZE);
+      this._patterns.clear();
+    }
+    const o = terr.owner, prev = this.terrOwner, tc = this.tctx;
+    const n = Math.min(o.length, prev.length);
+    for (let i = 0; i < n; i++) {
+      const ow = o[i];
+      if (ow === prev[i]) continue;
+      prev[i] = ow;
+      const gx = i % GN, gy = (i / GN) | 0;
+      const px = gx * GCELL, py = gy * GCELL;
+      tc.clearRect(px, py, GCELL, GCELL);
+      if (ow > 0) {
+        const pl = players[ow - 1];
+        const country = pl ? pl.country : 'sy';
+        const pat = this._pattern(country);
+        if (pat) { tc.fillStyle = pat; tc.fillRect(px, py, GCELL, GCELL); }
+        else {
+          tc.fillStyle = countryColor(country);
+          tc.fillRect(px, py, GCELL, GCELL);
+          tc.fillStyle = 'rgba(255,255,255,0.12)'; tc.fillRect(px, py, GCELL, 2);
+        }
+        // subtle dark seam per cell gives the territory a tiled, woven look
+        tc.fillStyle = 'rgba(4, 9, 20, 0.10)';
+        tc.fillRect(px, py, GCELL, 1); tc.fillRect(px, py, 1, GCELL);
+      }
+    }
+    return true;
+  }
+
+  _drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY, t) {
+    const terr = this._territoryOf(scene);
+    if (!terr) return;
+    const W = this.W, H = this.H;
+    // 1) flag-pattern layer
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.terrCanvas, w2sX(-GHALF), w2sY(-GHALF), GSIZE * z, GSIZE * z);
+    ctx.restore();
+
+    // 2) crisp borders between different owners, batched per owner
+    const owner = terr.owner;
+    const players = scene.players || [];
+    const selfId = scene.selfId != null ? String(scene.selfId) : null;
+    const x0 = Math.max(0, Math.floor((camX - W / 2 / z + GHALF) / GCELL) - 1);
+    const x1 = Math.min(GN - 1, Math.ceil((camX + W / 2 / z + GHALF) / GCELL) + 1);
+    const y0 = Math.max(0, Math.floor((camY - H / 2 / z + GHALF) / GCELL) - 1);
+    const y1 = Math.min(GN - 1, Math.ceil((camY + H / 2 / z + GHALF) / GCELL) + 1);
+    const paths = new Map();
+    const selfPaths = new Map();
+    for (let gy = y0; gy <= y1; gy++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        const i = gy * GN + gx;
+        const ow = owner[i];
+        if (ow <= 0) continue;
+        const right = gx + 1 >= GN ? 0 : owner[i + 1];
+        const down = gy + 1 >= GN ? 0 : owner[i + GN];
+        if (right === ow && down === ow) continue;
+        const px = gx * GCELL - GHALF, py = gy * GCELL - GHALF;
+        const isSelf = selfId != null && players[ow - 1] && String(players[ow - 1].id) === selfId;
+        const map = isSelf ? selfPaths : paths;
+        let buckets = map.get(ow);
+        if (!buckets) { buckets = { fill: new Path2D(), line: new Path2D() }; map.set(ow, buckets); }
+        const P = isSelf ? buckets.fill : buckets.line;
+        if (right !== ow) {
+          const X = w2sX(px + GCELL), Ya = w2sY(py), Yb = w2sY(py + GCELL);
+          P.moveTo(X, Ya); P.lineTo(X, Yb);
+        }
+        if (down !== ow) {
+          const Y = w2sY(py + GCELL), Xa = w2sX(px), Xb = w2sX(px + GCELL);
+          P.moveTo(Xa, Y); P.lineTo(Xb, Y);
+        }
+      }
+    }
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // dark halo for contrast over bright flags
+    ctx.strokeStyle = 'rgba(3, 8, 18, 0.5)';
+    ctx.lineWidth = 4.2;
+    for (const buckets of paths.values()) ctx.stroke(buckets.line);
+    for (const [ow, buckets] of paths) {
+      const pl = players[ow - 1];
+      ctx.strokeStyle = countryColor(pl ? pl.country : 'sy');
+      ctx.lineWidth = 2.2;
+      ctx.stroke(buckets.line);
+    }
+    // own land: glowing double outline so "my borders" pop
+    ctx.strokeStyle = 'rgba(125, 243, 255, 0.35)';
+    ctx.lineWidth = 7.5;
+    for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
+    ctx.strokeStyle = '#e9fdff';
+    ctx.lineWidth = 2.8;
+    for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
+    ctx.restore();
+  }
+
   /* ---------------------------------------------------------------- camera */
   _computeCamera(scene, opts) {
     const W = this.W, H = this.H;
     const attract = !!opts.attract;
-    let R = scene.radius || 900;
+    const R = scene.radius || 900;
     let target = null;
     const selfId = scene.selfId;
     let self = null;
     if (selfId != null && scene.players) self = scene.players.find((p) => String(p.id) === String(selfId));
-    if (attract) {
-      let leader = null;
+    const leader = () => {
+      let best = null;
       for (const p of scene.players || []) {
         if (!p.alive) continue;
-        if (!leader || p.energy > leader.energy) leader = p;
+        if (!best || (p.cells || 0) > (best.cells || 0) || ((p.cells || 0) === (best.cells || 0) && (p.energy || 0) > (best.energy || 0))) best = p;
       }
-      target = leader || { x: 0, y: 0 };
-    } else if (self && self.alive) target = self;
-    else {
-      let leader = null;
-      for (const p of scene.players || []) {
-        if (!p.alive) continue;
-        if (!leader || p.energy > leader.energy) leader = p;
-      }
-      target = leader || { x: 0, y: 0 };
-    }
+      return best;
+    };
+    if (attract) target = leader() || { x: 0, y: 0 };
+    else if (self && self.alive) target = self;
+    else target = leader() || { x: 0, y: 0 };
     let zoom;
     if (attract) {
-      zoom = clamp((Math.min(W, H) * 0.5) / Math.max(R * 1.05, 260), 0.22, 0.85);
+      zoom = clamp((Math.min(W, H) * 0.5) / Math.max(R * 1.1, 260), 0.2, 0.85);
     } else {
-      zoom = clamp(Math.min(W, H) / 840, 0.56, 1.08);
-      // Pull the zoom back slightly as the ring closes, so the edge stays readable.
-      if (W < 720) zoom *= 0.96;
+      zoom = clamp(Math.min(W, H) / 1040, 0.52, 0.98);
+      // Zoom in a little as the arena closes, keeping the action readable.
+      zoom *= clamp(1000 / Math.max(600, R * 1.85), 0.92, 1.32);
     }
     return { tx: target.x, ty: target.y, zoom, attract };
   }
@@ -350,7 +507,7 @@ export class Renderer {
       c.x = target.tx; c.y = target.ty; c.zoom = target.zoom; c.snap = false;
       return;
     }
-    const k = 1 - Math.exp(-7.5 * dt);
+    const k = 1 - Math.exp(-8.5 * dt);
     c.x += (target.tx - c.x) * k;
     c.y += (target.ty - c.y) * k;
     c.zoom += (target.zoom - c.zoom) * (1 - Math.exp(-4 * dt));
@@ -393,12 +550,13 @@ export class Renderer {
     this.theme = TH;
     const R = scene.radius || 900;
 
+    this._syncTerritory(scene);
     const camTarget = this._computeCamera(scene, opts);
     this._updateCamera(camTarget, dt, camTarget.attract && this.cam.snap);
     const z = this.cam.zoom;
-    const sx = (this.shakeAmp ? (Math.random() - 0.5) * 2 * this.shakeAmp : 0);
-    const sy = (this.shakeAmp ? (Math.random() - 0.5) * 2 * this.shakeAmp : 0);
-    const camX = this.cam.x + sx / z, camY = this.cam.y + sy / z;
+    const shx = (this.shakeAmp ? (Math.random() - 0.5) * 2 * this.shakeAmp : 0);
+    const shy = (this.shakeAmp ? (Math.random() - 0.5) * 2 * this.shakeAmp : 0);
+    const camX = this.cam.x + shx / z, camY = this.cam.y + shy / z;
     const w2sX = (x) => (x - camX) * z + W / 2;
     const w2sY = (y) => (y - camY) * z + H / 2;
     const t = scene.time || 0;
@@ -406,12 +564,10 @@ export class Renderer {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    // Background gradient (screen space)
     const bg = ctx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, TH.bg0); bg.addColorStop(1, TH.bg1);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
 
-    // Ambient distant glow behind the arena
     const cx = w2sX(0), cy = w2sY(0), ringS = R * z;
     const outerGlow = ctx.createRadialGradient(cx, cy, ringS * 0.55, cx, cy, ringS * 1.6);
     outerGlow.addColorStop(0, hexA(TH.ring, 0.11));
@@ -420,7 +576,7 @@ export class Renderer {
     ctx.fillStyle = outerGlow;
     ctx.fillRect(0, 0, W, H);
 
-    // ---------------- Arena body
+    // Arena body
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, ringS, 0, TAU);
     const ag = ctx.createRadialGradient(cx, cy, 0, cx, cy, ringS);
@@ -431,7 +587,7 @@ export class Renderer {
     // Grid clipped to arena
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, ringS, 0, TAU); ctx.clip();
-    const gridStep = 110;
+    const gridStep = GCELL * 4;
     const halfW = W / 2 / z + gridStep, halfH = H / 2 / z + gridStep;
     const startX = Math.floor((camX - halfW) / gridStep) * gridStep;
     const endX = camX + halfW;
@@ -442,25 +598,28 @@ export class Renderer {
     for (let gx = startX; gx <= endX; gx += gridStep) { const X = w2sX(gx); ctx.moveTo(X, 0); ctx.lineTo(X, H); }
     for (let gy = startY; gy <= endY; gy += gridStep) { const Y = w2sY(gy); ctx.moveTo(0, Y); ctx.lineTo(W, Y); }
     ctx.stroke();
-    // Soft inner edge warning gradient
+
+    // Territory map (inside the ring clip)
+    this._drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY, t);
+
+    // Soft inner edge warning gradient above land
     const edge = ctx.createRadialGradient(cx, cy, Math.max(0, ringS - 130 * z), cx, cy, ringS);
     edge.addColorStop(0, 'rgba(255, 90, 110, 0)');
-    edge.addColorStop(1, 'rgba(255, 90, 110, 0.12)');
+    edge.addColorStop(1, 'rgba(255, 90, 110, 0.16)');
     ctx.fillStyle = edge;
     ctx.fillRect(cx - ringS, cy - ringS, ringS * 2, ringS * 2);
     ctx.restore();
 
-    // Ambient dust motes
+    // Dust motes
     ctx.save();
     ctx.fillStyle = hexA(TH.ring2, 0.5);
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0; i < 22; i++) {
       const h = (this.seedHash + i * 7919) >>> 0;
       const a = ((h % 360) / 180) * Math.PI + t * 0.01 * (((h >> 9) % 3) + 1);
       const rad = (0.15 + ((h >> 3) % 75) / 100) * R;
       const px = w2sX(Math.cos(a + (h % 17)) * rad), py = w2sY(Math.sin(a * 1.3 + (h % 23)) * rad);
       if (px < -10 || px > W + 10 || py < -10 || py > H + 10) continue;
-      const al = 0.1 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.4 + i));
-      ctx.globalAlpha = al * z;
+      ctx.globalAlpha = (0.1 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.4 + i))) * z;
       ctx.beginPath(); ctx.arc(px, py, (1.2 + (i % 3) * 0.6) * z, 0, TAU); ctx.fill();
     }
     ctx.restore();
@@ -484,20 +643,51 @@ export class Renderer {
     }
     ctx.restore();
 
-    // ---------------- World objects
-    const viewPad = 70;
+    const viewPad = 80;
     const inView = (x, y) => {
       const X = w2sX(x), Y = w2sY(y);
       return X > -viewPad && X < W + viewPad && Y > -viewPad && Y < H + viewPad;
     };
 
-    // Orbs
+    /* --------------------------------------------------------------- trails */
+    const alive = (scene.players || []).filter((p) => p.alive);
+    const trailMap = scene.trailMap || null;
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (const p of alive) {
+      let flat = null, pts = null;
+      if (trailMap) { const f = trailMap.get(String(p.id)); if (f && f.length >= 2) flat = f; }
+      else if (p.trail && p.trail.length) pts = p.trail;
+      if (!flat && !pts) continue;
+      const col = countryColor(p.country);
+      const isSelf = !attract && String(p.id) === String(scene.selfId);
+      const tracePath = () => {
+        ctx.beginPath();
+        if (flat) {
+          ctx.moveTo(w2sX(flat[0]), w2sY(flat[1]));
+          for (let i = 2; i < flat.length; i += 2) ctx.lineTo(w2sX(flat[i]), w2sY(flat[i + 1]));
+        } else {
+          ctx.moveTo(w2sX(pts[0].x), w2sY(pts[0].y));
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(w2sX(pts[i].x), w2sY(pts[i].y));
+        }
+        ctx.lineTo(w2sX(p.x), w2sY(p.y));
+      };
+      ctx.save();
+      tracePath();
+      ctx.strokeStyle = 'rgba(4, 9, 20, 0.45)'; ctx.lineWidth = (11 + (isSelf ? 3 : 0)) * z; ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = (7.5 + (isSelf ? 1.5 : 0)) * z; ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 2.4 * z; ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+
+    /* ----------------------------------------------------------------- orbs */
     const orbList = scene.orbs || [];
     for (let i = 0; i < orbList.length; i++) {
       const o = orbList[i];
       if (!inView(o.x, o.y)) continue;
       const gold = o.type === 1 || o.type === 2 || o.temp;
-      const base = gold ? 30 : 21;
+      const base = gold ? 30 : 22;
       const pulse = 1 + 0.14 * Math.sin(t * 2.4 + (o.phase || i * 1.7));
       let size = base * z * pulse;
       if (gold) size *= 1.05;
@@ -508,42 +698,38 @@ export class Renderer {
     }
     ctx.globalAlpha = 1;
 
-    // Power-ups
+    /* ------------------------------------------------------------ power-ups */
     for (const pw of scene.powerups || []) {
       if (!inView(pw.x, pw.y)) continue;
       const col = POWER_COLORS[pw.type] || '#fff';
       const bob = Math.sin(t * 3 + pw.id) * 5;
       const X = w2sX(pw.x), Y = w2sY(pw.y + bob * 0.6);
-      const core = 72 * z * (1 + 0.05 * Math.sin(t * 4 + pw.id));
+      const core = 68 * z * (1 + 0.05 * Math.sin(t * 4 + pw.id));
       ctx.save();
       ctx.globalAlpha = pw.ttl < 4 ? 0.55 + 0.45 * Math.abs(Math.sin(t * 9)) : 1;
-      // rotating outer ring
       ctx.strokeStyle = hexA(col, 0.75); ctx.lineWidth = Math.max(1.5, 2.4 * z);
       ctx.setLineDash([10 * z, 8 * z]); ctx.lineDashOffset = -t * 34;
-      ctx.beginPath(); ctx.arc(X, Y, 34 * z, 0, TAU); ctx.stroke();
+      ctx.beginPath(); ctx.arc(X, Y, 32 * z, 0, TAU); ctx.stroke();
       ctx.setLineDash([]);
       ctx.strokeStyle = hexA(col, 0.95); ctx.lineWidth = Math.max(1.5, 2.6 * z);
       const ttlMax = 19;
       const ratio = clamp((pw.ttl ?? ttlMax) / ttlMax, 0, 1);
-      ctx.beginPath(); ctx.arc(X, Y, 29 * z, -Math.PI / 2, -Math.PI / 2 + TAU * ratio); ctx.stroke();
+      ctx.beginPath(); ctx.arc(X, Y, 27 * z, -Math.PI / 2, -Math.PI / 2 + TAU * ratio); ctx.stroke();
       ctx.drawImage(this.sprites['pw_' + pw.type], X - core / 2, Y - core / 2, core, core);
       ctx.restore();
     }
 
-    // Meteor telegraphs (under players) and impacts
-    const meteors = scene.meteors || [];
-    for (const m of meteors) {
+    /* --------------------------------------------------------------- meteors */
+    for (const m of scene.meteors || []) {
       if (!inView(m.x, m.y)) continue;
       const X = w2sX(m.x), Y = w2sY(m.y), mr = m.r * z;
       if (!m.hit) {
         const timer = Math.max(0, m.timer);
-        const spin = t * 0.9;
         const urgent = timer < 0.7;
         ctx.save();
         ctx.translate(X, Y);
         ctx.fillStyle = `rgba(255, 70, 90, ${0.09 + (urgent ? 0.1 + 0.08 * Math.sin(t * 24) : 0.03)})`;
         ctx.beginPath(); ctx.arc(0, 0, mr, 0, TAU); ctx.fill();
-        // Danger hatch inside
         ctx.save();
         ctx.beginPath(); ctx.arc(0, 0, mr, 0, TAU); ctx.clip();
         ctx.strokeStyle = `rgba(255, 120, 110, ${urgent ? 0.26 : 0.12})`; ctx.lineWidth = Math.max(1, 2 * z);
@@ -553,16 +739,13 @@ export class Renderer {
           ctx.moveTo(d + (t * 14) % hatchGap - mr, -mr); ctx.lineTo(d + (t * 14) % hatchGap + mr, mr);
         }
         ctx.stroke(); ctx.restore();
-        // outer dashed ring
         ctx.strokeStyle = `rgba(255, 110, 120, ${urgent ? 0.95 : 0.75})`; ctx.lineWidth = Math.max(2, 3 * z);
-        ctx.setLineDash([11 * z, 9 * z]); ctx.lineDashOffset = spin * 24 * z;
+        ctx.setLineDash([11 * z, 9 * z]); ctx.lineDashOffset = t * 0.9 * 24 * z;
         ctx.beginPath(); ctx.arc(0, 0, mr, 0, TAU); ctx.stroke();
         ctx.setLineDash([]);
-        // closing inner ring (timer fraction)
         const frac = clamp(timer / 3.2, 0, 1);
         ctx.strokeStyle = 'rgba(255, 205, 160, 0.9)'; ctx.lineWidth = Math.max(1.5, 2 * z);
         ctx.beginPath(); ctx.arc(0, 0, mr * frac, 0, TAU); ctx.stroke();
-        // target cross
         ctx.strokeStyle = 'rgba(255, 190, 170, 0.85)'; ctx.lineWidth = Math.max(1.2, 1.8 * z);
         ctx.beginPath(); ctx.moveTo(-9 * z, 0); ctx.lineTo(9 * z, 0); ctx.moveTo(0, -9 * z); ctx.lineTo(0, 9 * z); ctx.stroke();
         ctx.restore();
@@ -581,38 +764,29 @@ export class Renderer {
       }
     }
 
-    // Player rings / magnet circles under flags
-    const alive = (scene.players || []).filter((p) => p.alive);
+    /* --------------------------------------------------- magnet & self rings */
     for (const p of alive) {
       if (!inView(p.x, p.y)) continue;
-      const pz = p.radius * z;
       if (p.magnet > 0) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(90, 209, 255, 0.18)'; ctx.lineWidth = Math.max(1, 1.6 * z);
+        ctx.strokeStyle = 'rgba(90, 209, 255, 0.22)'; ctx.lineWidth = Math.max(1, 1.6 * z);
         ctx.setLineDash([8 * z, 10 * z]); ctx.lineDashOffset = t * 28 * z;
-        ctx.beginPath(); ctx.arc(w2sX(p.x), w2sY(p.y), 165 * z, 0, TAU); ctx.stroke();
-        ctx.restore();
-      }
-      if (String(p.id) === String(scene.selfId) && !attract) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(125, 243, 255, 0.5)'; ctx.lineWidth = Math.max(1.5, 2.2 * z);
-        ctx.setLineDash([7 * z, 9 * z]); ctx.lineDashOffset = -t * 30 * z;
-        ctx.beginPath(); ctx.arc(w2sX(p.x), w2sY(p.y), pz * 1.34 + 6 * z, 0, TAU); ctx.stroke();
+        ctx.beginPath(); ctx.arc(w2sX(p.x), w2sY(p.y), 175 * z, 0, TAU); ctx.stroke();
         ctx.restore();
       }
     }
 
-    // Dash trails
+    // Dash afterimages
     for (const p of alive) {
       if (p.dashTime > 0.02) {
         const img = FLAG_IMAGES[p.country] || FLAG_IMAGES.sy;
-        const w = p.radius * 2.35, h = w * 0.64;
+        const w = 58, h = 38;
         for (let k = 1; k <= 4; k++) {
-          const back = k * (16 + p.dashTime * 40);
+          const back = k * (16 + p.dashTime * 46);
           const px = p.x - p.dashDx * back, py = p.y - p.dashDy * back;
           if (!inView(px, py)) continue;
           ctx.save();
-          ctx.globalAlpha = 0.22 * (1 - k / 5) * clamp(p.dashTime / 0.2, 0.3, 1);
+          ctx.globalAlpha = 0.2 * (1 - k / 5) * clamp(p.dashTime / 0.2, 0.3, 1);
           const X = w2sX(px), Y = w2sY(py);
           ctx.drawImage(img, X - w * z / 2, Y - h * z / 2, w * z, h * z);
           ctx.restore();
@@ -620,84 +794,87 @@ export class Renderer {
       }
     }
 
-    // Flags
+    /* -------------------------------------------------------- flag heads */
     const labels = [];
     for (const p of alive) {
       const X = w2sX(p.x), Y = w2sY(p.y);
-      const pr = p.radius * z;
-      if (X < -pr * 3 || X > W + pr * 3 || Y < -pr * 3 || Y > H + pr * 3) continue;
+      const w = 58 * z, h = Math.max(16, 38 * z);
+      if (X < -w * 2 || X > W + w * 2 || Y < -h * 2 || Y > H + h * 2) continue;
       const img = FLAG_IMAGES[p.country] || FLAG_IMAGES.sy;
-      const w = p.radius * 2.35 * z, h = w * 0.64;
-      const wob = Math.sin(t * 2.2 + (p.x + p.y) * 0.01) * 0.025;
-      const tilt = clamp((p.vx || 0) / 300, -1, 1) * 0.07 * (p.angle != null ? 1 : 1) + wob;
+      const local = !attract && String(p.id) === String(scene.selfId);
+      const col = countryColor(p.country);
+      const wob = Math.sin(t * 2.4 + (p.x + p.y) * 0.012) * 0.03;
+      const tilt = clamp((p.vx || 0) / 380, -1, 1) * 0.055 + wob;
+      // soft ground shadow
+      ctx.save();
+      ctx.globalAlpha = 0.35; ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.ellipse(X, Y + h * 0.5 + 4 * z, w * 0.42, 7 * z, 0, 0, TAU); ctx.fill();
+      ctx.restore();
       ctx.save();
       ctx.translate(X, Y);
       ctx.rotate(tilt);
-      // drop shadow card
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'; ctx.shadowBlur = 16 * z; ctx.shadowOffsetY = 8 * z;
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 9 * z));
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'; ctx.shadowBlur = 14 * z; ctx.shadowOffsetY = 6 * z;
+      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * z));
       ctx.fillStyle = 'rgba(3, 7, 15, 0.85)'; ctx.fill();
       ctx.restore();
-      // flag image clipped to rounded card
       ctx.save();
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 9 * z));
+      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * z));
       ctx.clip();
       ctx.drawImage(img, -w / 2, -h / 2, w, h);
-      // gloss sheen
       const gloss = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
-      gloss.addColorStop(0, 'rgba(255,255,255,0.16)'); gloss.addColorStop(0.35, 'rgba(255,255,255,0.02)'); gloss.addColorStop(1, 'rgba(0,0,0,0.16)');
+      gloss.addColorStop(0, 'rgba(255,255,255,0.2)'); gloss.addColorStop(0.35, 'rgba(255,255,255,0.02)'); gloss.addColorStop(1, 'rgba(0,0,0,0.2)');
       ctx.fillStyle = gloss; ctx.fillRect(-w / 2, -h / 2, w, h);
-      // hit flash tint
       if (p.hitFlash > 0) {
         ctx.fillStyle = `rgba(255, 90, 110, ${clamp(p.hitFlash * 1.8, 0, 0.65)})`;
         ctx.fillRect(-w / 2, -h / 2, w, h);
       }
       ctx.restore();
-      // border
-      const local = String(p.id) === String(scene.selfId) && !attract;
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 9 * z));
-      ctx.strokeStyle = local ? 'rgba(160, 247, 255, 0.95)' : 'rgba(255, 255, 255, 0.55)';
-      ctx.lineWidth = local ? Math.max(1.8, 2.4 * z) : Math.max(1.2, 1.5 * z);
+      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * z));
+      ctx.strokeStyle = local ? '#b9f7ff' : 'rgba(255, 255, 255, 0.8)';
+      ctx.lineWidth = local ? Math.max(2, 2.8 * z) : Math.max(1.4, 1.8 * z);
       ctx.stroke();
       ctx.restore();
 
-      // Overdrive aura
+      // Owner colour pip under the flag
+      ctx.save();
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(X, Y + h * 0.5 + 2 * z, Math.max(2, 3.2 * z), 0, TAU); ctx.fill();
+      ctx.restore();
+
       if (p.overdrive > 0) {
         ctx.save();
         ctx.strokeStyle = 'rgba(255, 159, 67, 0.8)'; ctx.lineWidth = Math.max(1.5, 2.2 * z);
         for (let k = 0; k < 3; k++) {
           const a0 = t * 2.4 + k * (TAU / 3);
-          ctx.beginPath(); ctx.arc(X, Y, pr * 1.42 + 4 * z, a0, a0 + 1.15); ctx.stroke();
+          ctx.beginPath(); ctx.arc(X, Y, 42 * z, a0, a0 + 1.15); ctx.stroke();
         }
         ctx.restore();
       }
-      // Shield / Aegis bubble
       if (p.shield > 0 || p.aegis > 0) {
         const gold = p.aegis > 0;
-        const col = gold ? '#ffd166' : '#63e9ff';
-        const rr = Math.max(pr * 1.5, pr + 16 * z) + 5 * z + Math.sin(t * 6 + p.x) * 2 * z;
+        const shCol = gold ? '#ffd166' : '#63e9ff';
+        const rr = (42 + Math.sin(t * 6 + p.x) * 2) * z;
         ctx.save();
         const sg = ctx.createRadialGradient(X, Y, rr * 0.55, X, Y, rr);
-        sg.addColorStop(0, hexA(col, 0.02)); sg.addColorStop(0.82, hexA(col, 0.13)); sg.addColorStop(1, hexA(col, 0.32));
+        sg.addColorStop(0, hexA(shCol, 0.02)); sg.addColorStop(0.82, hexA(shCol, 0.13)); sg.addColorStop(1, hexA(shCol, 0.32));
         ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(X, Y, rr, 0, TAU); ctx.fill();
-        ctx.strokeStyle = hexA(col, 0.9); ctx.lineWidth = Math.max(1.8, 2.8 * z);
+        ctx.strokeStyle = hexA(shCol, 0.9); ctx.lineWidth = Math.max(1.8, 2.8 * z);
         ctx.beginPath(); ctx.arc(X, Y, rr, 0, TAU); ctx.stroke();
-        // rotating inner arcs + remaining time
-        ctx.strokeStyle = hexA(col, 0.55); ctx.lineWidth = Math.max(1.2, 1.8 * z);
+        ctx.strokeStyle = hexA(shCol, 0.55); ctx.lineWidth = Math.max(1.2, 1.8 * z);
         ctx.setLineDash([12 * z, 14 * z]); ctx.lineDashOffset = -t * 40 * z;
         ctx.beginPath(); ctx.arc(X, Y, rr - 6 * z, 0, TAU); ctx.stroke();
         ctx.setLineDash([]);
-        const remain = p.aegis > 0 ? p.aegis / 4.6 : p.shield / 2.6;
+        const remain = p.aegis > 0 ? p.aegis / 4.6 : p.shield / 2.8;
         ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(2, 3 * z);
         ctx.beginPath(); ctx.arc(X, Y, rr, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(remain, 0, 1)); ctx.stroke();
         ctx.restore();
       }
 
-      if (!attract) labels.push({ p, X, Y, pr, local, dead: false });
+      if (!attract) labels.push({ p, X, Y, local, halfH: h / 2, shielded: p.shield > 0 || p.aegis > 0 });
     }
 
-    // Particles (world space)
+    /* ------------------------------------------------------------- particles */
     for (const pt of this.fx) {
       const X = w2sX(pt.x), Y = w2sY(pt.y);
       if (X < -20 || X > W + 20 || Y < -20 || Y > H + 20) continue;
@@ -709,7 +886,6 @@ export class Renderer {
     }
     ctx.globalAlpha = 1;
 
-    // Rings
     for (const r of this.rings) {
       const k = 1 - clamp(r.life / r.max, 0, 1);
       const ease = 1 - Math.pow(1 - k, 3);
@@ -721,13 +897,12 @@ export class Renderer {
       ctx.restore();
     }
 
-    // Floating texts
     ctx.save();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const s of this.texts) {
       const k = clamp(s.life / s.max, 0, 1);
       const X = w2sX(s.x), Y = w2sY(s.y);
-      if (X < -80 || X > W + 80 || Y < -40 || Y > H + 40) continue;
+      if (X < -90 || X > W + 90 || Y < -40 || Y > H + 40) continue;
       const pop = 1 + 0.25 * Math.max(0, (k - 0.82) / 0.18);
       ctx.globalAlpha = Math.min(1, k * 2.2);
       ctx.font = `800 ${Math.round(s.size * pop)}px "Segoe UI", Tahoma, Arial, sans-serif`;
@@ -737,7 +912,7 @@ export class Renderer {
     }
     ctx.restore();
 
-    // Player labels (screen-space for crisp text)
+    /* ------------------------------------------------------------- labels */
     if (!attract) {
       for (const lb of labels) {
         const p = lb.p;
@@ -746,7 +921,7 @@ export class Renderer {
         ctx.font = `700 ${fs}px "Segoe UI", Tahoma, Arial, sans-serif`;
         const tw = ctx.measureText(name).width;
         const pillW = tw + (lb.local ? 22 : 16), pillH = lb.local ? 22 : 20;
-        const topY = lb.Y - lb.pr * 0.64 - (p.shield > 0 || p.aegis > 0 ? lb.pr * 0.62 + 12 : 0) - pillH - 10;
+        const topY = lb.Y - lb.halfH - (lb.shielded ? 18 * z : 0) - pillH - 9;
         const px = lb.X - pillW / 2;
         ctx.save();
         ctx.globalAlpha = 0.94;
@@ -758,9 +933,8 @@ export class Renderer {
         ctx.fillStyle = lb.local ? '#d9fbff' : '#e8f1ff';
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.fillText(name, px + (lb.local ? 11 : 8), topY + pillH / 2 + 0.5);
-        // mini energy bar
         const bw = pillW, bh = 3.5, bx = px, by = topY + pillH + 4;
-        const ratio = clamp(p.energy / 180, 0, 1);
+        const ratio = clamp((p.energy || 0) / 160, 0, 1);
         roundRectPath(ctx, bx, by, bw, bh, 2); ctx.fillStyle = 'rgba(2, 8, 18, 0.72)'; ctx.fill();
         roundRectPath(ctx, bx, by, Math.max(2, bw * ratio), bh, 2);
         ctx.fillStyle = ratio > 0.55 ? '#6ff0b4' : ratio > 0.28 ? '#ffd166' : '#ff6b81'; ctx.fill();
@@ -768,7 +942,7 @@ export class Renderer {
       }
     }
 
-    // Outside-ring warning arrow for the local player
+    /* ---------------------------------------------- outside-ring arrow */
     const selfP = scene.selfId != null ? (scene.players || []).find((p) => String(p.id) === String(scene.selfId)) : null;
     if (selfP && selfP.alive && !attract) {
       const d = Math.hypot(selfP.x, selfP.y);
@@ -777,7 +951,7 @@ export class Renderer {
         const ang = Math.atan2(-selfP.y, -selfP.x);
         const pulse = 0.6 + 0.4 * Math.sin(t * 10);
         ctx.save();
-        ctx.translate(X + Math.cos(ang) * (selfP.radius * z + 34), Y + Math.sin(ang) * (selfP.radius * z + 34));
+        ctx.translate(X + Math.cos(ang) * (26 * z + 26), Y + Math.sin(ang) * (26 * z + 26));
         ctx.rotate(ang);
         ctx.fillStyle = `rgba(255, 107, 129, ${0.65 + 0.35 * pulse})`;
         ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-8, -10); ctx.lineTo(-3, 0); ctx.lineTo(-8, 10); ctx.closePath(); ctx.fill();
@@ -785,12 +959,12 @@ export class Renderer {
       }
     }
 
-    // ---------------- Screen-space effects
+    /* --------------------------------------------------- screen-space FX */
     const selfState = selfP && selfP.alive ? selfP : null;
     if (selfState && !attract) {
-      const en = Math.max(0, selfState.energy);
-      if (en < 32 && scene.state === 'playing') {
-        const a = (1 - en / 32) * (0.2 + 0.1 * Math.sin(t * 7));
+      const en = Math.max(0, selfState.energy || 0);
+      if (en < 30 && scene.state === 'playing') {
+        const a = (1 - en / 30) * (0.18 + 0.09 * Math.sin(t * 7));
         const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.32, W / 2, H / 2, Math.max(W, H) * 0.72);
         vg.addColorStop(0, 'rgba(255, 50, 80, 0)'); vg.addColorStop(1, `rgba(255, 50, 80, ${a})`);
         ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
@@ -821,9 +995,55 @@ export class Renderer {
       ctx.globalAlpha = 1;
     }
 
-    // Subtle screen vignette
     const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.4, W / 2, H / 2, Math.max(W, H) * 0.78);
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.42)');
     ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
   }
+
+  /* ------------------------------------------------------------- minimap */
+  renderMinimap(canvas, scene, selfId) {
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cssW = Math.max(40, canvas.clientWidth || 132);
+    const px = Math.round(cssW * dpr);
+    if (canvas.width !== px || canvas.height !== px) { canvas.width = px; canvas.height = px; }
+    const c = canvas.getContext('2d');
+    const S = canvas.width;
+    this._syncTerritory(scene);
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, S, S);
+    const half = S / 2;
+    c.save();
+    c.beginPath(); c.arc(half, half, half - 1, 0, TAU); c.clip();
+    c.fillStyle = '#081120'; c.fillRect(0, 0, S, S);
+    c.drawImage(this.terrCanvas, 0, 0, GSIZE, GSIZE, 0, 0, S, S);
+    // storm tint outside the current ring
+    const R = scene.radius || 900;
+    const rs = (R / GHALF) * half;
+    c.save();
+    c.beginPath(); c.rect(0, 0, S, S); c.arc(half, half, rs, 0, TAU, true); c.clip('evenodd');
+    c.fillStyle = 'rgba(4, 8, 18, 0.55)'; c.fillRect(0, 0, S, S);
+    c.restore();
+    c.strokeStyle = 'rgba(200, 230, 255, 0.4)'; c.lineWidth = 1.1; c.beginPath(); c.arc(half, half, rs, 0, TAU); c.stroke();
+    // players
+    for (const p of scene.players || []) {
+      if (!p.alive) continue;
+      const x = (p.x / GHALF) * half + half, y = (p.y / GHALF) * half + half;
+      const self = selfId != null && String(p.id) === String(selfId);
+      c.beginPath(); c.arc(x, y, self ? 4 : 2.4, 0, TAU);
+      c.fillStyle = self ? '#ffffff' : countryColor(p.country);
+      c.fill();
+      if (self) { c.lineWidth = 1.4; c.strokeStyle = '#082033'; c.stroke(); }
+    }
+    c.restore();
+    c.strokeStyle = 'rgba(160, 200, 255, 0.4)'; c.lineWidth = Math.max(1.5, S * 0.012);
+    c.beginPath(); c.arc(half, half, half - 1.5, 0, TAU); c.stroke();
+  }
 }
+
+/* Small helper used by HUD code to render a flag swatch without the canvas scene. */
+export function flagSwatchStyle(country) {
+  const c = countryColor(country);
+  return `background:${c}`;
+}
+export { flagPath, GRID };

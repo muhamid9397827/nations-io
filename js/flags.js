@@ -53,6 +53,17 @@ export const COUNTRIES = [
 export const COUNTRY_MAP = Object.fromEntries(COUNTRIES.map((c) => [c.id, c]));
 export const FLAG_IMAGES = {};
 
+const COLOR_CACHE = {};
+export function countryColor(id) {
+  if (!COLOR_CACHE[id]) {
+    let h = 0;
+    const s = String(id || 'sy');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+    COLOR_CACHE[id] = `hsl(${h}, 84%, 62%)`;
+  }
+  return COLOR_CACHE[id];
+}
+
 export function flagPath(id) {
   return `flags/${id}.svg`;
 }

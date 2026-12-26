@@ -15,6 +15,7 @@ export const MP = {
   CODE_ALPHABET: 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
   MAX_NAME: 14,
   MAX_MESSAGE_BYTES: 4096,
+  PLAYER_FIELDS: 24,
 };
 
 const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
@@ -29,6 +30,7 @@ export function encodePlayer(p) {
     r2(p.shield), r2(p.shieldCd), r2(p.dashCd), r2(p.dashTime), r3(p.dashDx), r3(p.dashDy),
     r2(p.overdrive), r2(p.aegis), r2(p.magnet), r3(p.hitFlash),
     p.place || 0, p.kills || 0, p.isBot ? 1 : 0,
+    p.cells || 0,
   ];
 }
 
@@ -39,7 +41,7 @@ export function decodePlayer(a) {
     energy: a[8], alive: !!a[9],
     shield: a[10], shieldCd: a[11], dashCd: a[12], dashTime: a[13], dashDx: a[14], dashDy: a[15],
     overdrive: a[16], aegis: a[17], magnet: a[18], hitFlash: a[19],
-    place: a[20], kills: a[21], isBot: !!a[22],
+    place: a[20], kills: a[21], isBot: !!a[22], cells: a[23] || 0,
   };
 }
 

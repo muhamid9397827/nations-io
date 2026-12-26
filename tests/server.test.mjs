@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGameServer } from '../server/server.js';
 import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode, decodePlayer, decodeOrb } from '../js/protocol.js';
-import { TWIST_KEYS, TWISTS, TUNING } from '../js/sim.js';
+import { TWIST_KEYS, TWISTS, TUNING, GRID } from '../js/sim.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -198,12 +198,12 @@ test('protocol helpers normalize codes and round-trip wire tuples', () => {
   assert.equal(validRoomCode('ABC 23'), false);
 
   const player = {
-    id: 'p1', name: 'Tester', country: 'sy', x: 12.3456, y: -98.7654, vx: 1.234, vy: -2.345, radius: 36.789,
+    id: 'p1', name: 'Tester', country: 'sy', x: 12.3456, y: -98.7654, vx: 1.234, vy: -2.345, radius: 13.456,
     energy: 54.321, alive: true, shield: 1.23, shieldCd: 2.34, dashCd: 0.56, dashTime: 0.12, dashDx: 0.7071, dashDy: -0.7071,
-    overdrive: 0, aegis: 1.2, magnet: 3.4, hitFlash: 0.25, place: 3, kills: 2, isBot: false,
+    overdrive: 0, aegis: 1.2, magnet: 3.4, hitFlash: 0.25, place: 3, kills: 2, isBot: false, cells: 48,
   };
   const tuple = encodePlayer(player);
-  assert.ok(Array.isArray(tuple) && tuple.length === 23);
+  assert.ok(Array.isArray(tuple) && tuple.length === MP.PLAYER_FIELDS && tuple.length === 24);
   const back = decodePlayer(tuple);
   assert.equal(back.id, 'p1');
   assert.equal(back.name, 'Tester');
@@ -213,6 +213,7 @@ test('protocol helpers normalize codes and round-trip wire tuples', () => {
   assert.equal(back.place, 3);
   assert.equal(back.kills, 2);
   assert.equal(back.isBot, false);
+  assert.equal(back.cells, 48);
 
   const orbTuple = encodeOrb({ id: 7, x: 1.234, y: 2.345, type: 0, value: 3, temp: true, life: 4.321, phase: 0.5 });
   assert.deepEqual(orbTuple, [7, 1.23, 2.35, 0, 3, 1, 4.32, 0.5]);
@@ -311,8 +312,14 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.ok(Number.isInteger(full1.seed) && full1.seed >= 0);
   assert.ok(TWIST_KEYS.includes(full1.twistId));
   assert.equal(full1.players.length, MP.TARGET_TOTAL);
-  assert.ok(Array.isArray(full1.orbs) && full1.orbs.length >= 200);
+  assert.ok(Array.isArray(full1.orbs) && full1.orbs.length >= 80, 'fuel orbs are spawned');
   assert.equal(full1.difficulty, 'normal');
+  const NN = GRID.N * GRID.N;
+  assert.ok(Array.isArray(full1.territory) && full1.territory.length === NN, 'full snapshot carries the whole territory grid');
+  assert.ok(full1.territory.every((v) => Number.isInteger(v) && v >= 0 && v <= MP.TARGET_TOTAL));
+  assert.ok(full1.mapCells > 2500 && full1.mapCells <= NN);
+  assert.ok(full1.trails && typeof full1.trails === 'object');
+  assert.equal(full1.gridN, GRID.N);
 
   const players = full1.players.map(decodePlayer);
   const alice = players.find((p) => p.id === c1.id);
@@ -321,10 +328,20 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.equal(bob.name, 'Bob'); assert.equal(bob.country, 'eg'); assert.equal(bob.isBot, false);
   assert.equal(players.filter((p) => p.isBot).length, MP.TARGET_TOTAL - 2);
   assert.equal(players.filter((p) => !p.isBot).length, 2);
-  for (const p of players) {
-    assert.ok(Math.abs(p.x) <= TUNING.START_RADIUS && Math.abs(p.y) <= TUNING.START_RADIUS);
-    assert.ok(p.energy > 0 && p.radius > 0);
+  const ownedByCode = new Array(MP.TARGET_TOTAL + 1).fill(0);
+  for (const v of full1.territory) if (v > 0) ownedByCode[v]++;
+  const ownedCells = ownedByCode.reduce((a, b) => a + b, 0);
+  assert.ok(ownedCells >= MP.TARGET_TOTAL * 30, `every flag starts with real land (${ownedCells} cells)`);
+  for (let k = 1; k <= MP.TARGET_TOTAL; k++) {
+    assert.ok(ownedByCode[k] >= 30, `flag #${k} owns a home plot`);
+    assert.equal(ownedByCode[k], players[k - 1].cells, `player #${k} cell count matches the grid`);
   }
+  for (const p of players) {
+    assert.ok(Math.abs(p.x) <= GRID.HALF && Math.abs(p.y) <= GRID.HALF);
+    assert.ok(p.energy > 0 && p.radius > 0);
+    assert.ok(p.cells >= 30, `${p.name} owns a home plot`);
+  }
+  const aliceHome = { x: alice.x, y: alice.y };
   const orbs = full1.orbs.map(decodeOrb);
   assert.equal(new Set(orbs.map((o) => o.id)).size, orbs.length, 'orb ids are unique');
   const orbMult = TWISTS[full1.twistId].orbMult || 1;
@@ -361,15 +378,23 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
     assert.equal(d.t, 'snap');
     assert.equal(d.state, 'playing');
     assert.equal(d.players.length, MP.TARGET_TOTAL);
-    assert.ok(d.players.every((a) => a.length === 23));
+    assert.ok(d.players.every((a) => a.length === MP.PLAYER_FIELDS));
     assert.equal(typeof d.time, 'number');
     assert.equal(typeof d.radius, 'number');
     assert.equal(typeof d.srvT, 'number');
+    assert.ok(d.trails && typeof d.trails === 'object', 'each snapshot carries live trails');
+    if (d.terr) {
+      assert.ok(Array.isArray(d.terr) && d.terr.length % 2 === 0);
+      for (let k = 0; k < d.terr.length; k += 2) {
+        assert.ok(Number.isInteger(d.terr[k]) && d.terr[k] >= 0 && d.terr[k] < NN);
+        assert.ok(Number.isInteger(d.terr[k + 1]) && d.terr[k + 1] >= 0 && d.terr[k + 1] <= MP.TARGET_TOTAL);
+      }
+    }
     if (d.orbsU) for (const a of d.orbsU) { assert.equal(a.length, 8); const o = decodeOrb(a); orbMap.set(o.id, o); }
     if (d.orbsR) for (const id of d.orbsR) orbMap.delete(id);
   }
   assert.ok(deltas[0].time >= 0);
-  assert.ok(orbMap.size >= 100 && orbMap.size <= 400, 'delta orbs reconstruct a sane arena');
+  assert.ok(orbMap.size >= 50 && orbMap.size <= 260, 'delta orbs reconstruct a sane arena');
   const dPlayers = deltas[0].players.map(decodePlayer);
   assert.equal(dPlayers.length, MP.TARGET_TOTAL);
   assert.ok(dPlayers.some((p) => p.id === c1.id) && dPlayers.some((p) => p.id === c2.id));
@@ -378,7 +403,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   const beforeSnap = c1.msgs.slice(snapFrom).filter((m) => m.t === 'snap').pop();
   const beforeAlice = decodePlayer(beforeSnap.players.find((a) => a[0] === c1.id));
   const moveFrom = c1.mark();
-  for (let i = 0; i < 26; i++) {
+  for (let i = 0; i < 30; i++) {
     c1.send({ t: 'input', x: 1, y: 0, dash: false, shield: false });
     await sleep(24);
   }
@@ -386,6 +411,23 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   const later = await c1.next((m) => m.t === 'snap' && !m.full && m.time >= tAfter, { from: moveFrom, label: 'snapshot after movement' });
   const movedAlice = decodePlayer(later.players.find((a) => a[0] === c1.id));
   assert.ok(movedAlice.x > beforeAlice.x + 40, `Alice should move right (x ${beforeAlice.x} -> ${movedAlice.x})`);
+  assert.equal(movedAlice.alive, true);
+  // Walking off her plot forced her to draw a server-authoritative trail.
+  const trailSnaps = c1.msgs.slice(moveFrom).filter((m) => m.t === 'snap' && m.trails && Array.isArray(m.trails[c1.id]) && m.trails[c1.id].length >= 4);
+  assert.ok(trailSnaps.length >= 2, 'the server streams the trail of a player who left their land');
+  const trailFlat = trailSnaps[trailSnaps.length - 1].trails[c1.id];
+  assert.ok(trailFlat.length % 2 === 0 && trailFlat.every((v) => Number.isFinite(v)));
+  assert.ok(trailFlat.some((v, i) => i % 2 === 0 && v > beforeAlice.x + 60), 'trail covers the distance walked outside');
+
+  // Stop input (repeat to flush any inputs still in flight): the flag comes to rest
+  // and stays put — the server never teleports or extrapolates client state.
+  for (let i = 0; i < 4; i++) c1.send({ t: 'input', x: 0, y: 0, dash: false, shield: false });
+  await sleep(480);
+  const settled1 = decodePlayer(c1.msgs.filter((m) => m.t === 'snap').pop().players.find((a) => a[0] === c1.id));
+  await sleep(260);
+  const settled2 = decodePlayer(c1.msgs.filter((m) => m.t === 'snap').pop().players.find((a) => a[0] === c1.id));
+  assert.ok(Math.hypot(settled2.x - settled1.x, settled2.y - settled1.y) < 12, `flag at rest stays put (${settled1.x},${settled1.y} -> ${settled2.x},${settled2.y})`);
+  assert.ok(settled2.energy <= TUNING.MAX_ENERGY + 0.01);
 
   // Dash is validated and executed server-side: a cooldown appears in the next snaps.
   const dashFrom = c1.mark();
@@ -402,6 +444,32 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   const shAlice = decodePlayer(shielded.players.find((a) => a[0] === c1.id));
   assert.ok(shAlice.shield > 0);
   assert.ok(shAlice.shieldCd > 0);
+
+  // Territory changes stream as compact cell deltas. Replaying them on top of the
+  // full snapshot must reproduce every flag's live cell count on every snapshot.
+  const terrMark = c1.mark();
+  const terrSnap = await c1.next((m) => m.t === 'snap' && !m.full && Array.isArray(m.terr) && m.terr.length >= 2, { from: terrMark, timeout: 9000, label: 'territory delta from a bot claim' });
+  const replay = Int16Array.from(full1.territory);
+  let replayed = 0;
+  const checkCounts = (snap) => {
+    const cnt = new Array(MP.TARGET_TOTAL + 1).fill(0);
+    for (let i = 0; i < NN; i++) if (replay[i] > 0) cnt[replay[i]]++;
+    const decoded = snap.players.map(decodePlayer);
+    for (let k = 1; k <= MP.TARGET_TOTAL; k++) {
+      assert.equal(cnt[k], decoded[k - 1].cells, `replayed territory matches live cell count of flag #${k} at t=${snap.time}`);
+    }
+  };
+  for (const m of c1.msgs.slice(f1)) {
+    if (m.t !== 'snap' || m.full) continue;
+    if (m.terr) for (let i = 0; i < m.terr.length; i += 2) replay[m.terr[i]] = m.terr[i + 1];
+    replayed++;
+    checkCounts(m);
+    if (m === terrSnap) break;
+  }
+  assert.ok(replayed >= 2);
+  const replayedOwned = replay.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
+  assert.ok(replayedOwned > ownedCells, `territory grew on the live server (${ownedCells} -> ${replayedOwned})`);
+  assert.ok(terrSnap.players.some((a) => a[MP.PLAYER_FIELDS - 1] > 36 || a[MP.PLAYER_FIELDS - 1] === 36), 'cell counts are part of every player tuple');
 
   // A client cannot inject its own state: extra fields in input are ignored, no cheat surface.
   const cheatFrom = c1.mark();
@@ -433,15 +501,17 @@ test('round end, placements, room wins, rematch and second round', async (t) => 
   assert.equal(e1.players.length, MP.TARGET_TOTAL);
   assert.equal(e1.players[0].place, 1);
   assert.deepEqual(e1.players.map((p) => p.place), Array.from({ length: MP.TARGET_TOTAL }, (_, i) => i + 1));
-  const sorted = e1.players.every((p, i, arr) => i === 0 || arr[i - 1].energy >= p.energy);
-  assert.ok(sorted, 'roundEnd players are sorted by placement (energy at time expiry)');
+  const sorted = e1.players.every((p, i, arr) => i === 0 || (arr[i - 1].cells > p.cells) || (arr[i - 1].cells === p.cells));
+  assert.ok(sorted, 'roundEnd players are sorted by placement (land at time expiry)');
   const winner = e1.players.find((p) => p.id === e1.winnerId);
   assert.ok(winner && winner.place === 1, 'winnerId is the first-place flag');
   assert.equal(winner.country, e1.players[0].country);
   for (const p of e1.players) {
-    for (const key of ['id', 'name', 'country', 'place', 'energy', 'maxEnergy', 'kills', 'energyStolen', 'orbsCollected', 'shieldBlocks', 'dashes', 'aliveTime']) {
+    for (const key of ['id', 'name', 'country', 'place', 'energy', 'maxEnergy', 'cells', 'maxCells', 'cellsClaimed', 'cellsStolen', 'cuts', 'timesCut', 'kills', 'orbsCollected', 'shieldBlocks', 'dashes', 'aliveTime']) {
       assert.ok(key in p, `roundEnd player is missing ${key}`);
     }
+    assert.ok(p.cells >= 30, 'no flag could lose land during the 1.8 s test round');
+    assert.equal(p.maxCells, p.cells);
     assert.equal(typeof p.isBot, 'boolean');
     assert.ok(p.place >= 1 && p.place <= MP.TARGET_TOTAL);
   }
@@ -519,8 +589,9 @@ test('disconnect during a round hands the flag to autopilot, migrates host, and 
   assert.deepEqual(migrated.room.players.map((p) => p.id), [c2.id]);
   assert.equal(migrated.room.code, room.code);
 
-  // The round keeps running and Alice is piloted by the AI: her flag keeps moving.
-  await sleep(900);
+  // The round keeps running and Alice is piloted by the AI: her flag keeps moving
+  // (it circles its plot during the opening grace, then starts claiming land).
+  await sleep(1000);
   const snaps = c2.msgs.slice(leaveFrom).filter((m) => m.t === 'snap');
   assert.ok(snaps.length >= 8, 'snapshots keep flowing after the host leaves');
   const last = snaps[snaps.length - 1];
@@ -529,9 +600,10 @@ test('disconnect during a round hands the flag to autopilot, migrates host, and 
   assert.ok(aliceLater, 'disconnected human flag remains in the arena');
   const moved = snaps
     .map((m) => decodePlayer(m.players.find((a) => a[0] === c1.id)))
-    .some((p) => Math.hypot(p.x - aliceStart.x, p.y - aliceStart.y) > 25 || Math.hypot(p.x - aliceLater.x, p.y - aliceLater.y) > 25);
+    .some((p) => Math.hypot(p.x - aliceStart.x, p.y - aliceStart.y) > 20 || Math.hypot(p.x - aliceLater.x, p.y - aliceLater.y) > 20);
   assert.ok(moved, 'autopilot moved the disconnected flag');
   assert.ok(snaps.every((m) => m.players.length === MP.TARGET_TOTAL));
+  assert.ok(snaps.every((m) => m.trails && typeof m.trails === 'object'));
 
   // The new host can toggle bots only in the lobby (rejected while playing).
   await expectError(c2, () => c2.send({ t: 'setBots', on: false }), 'room_started', 'lobby');

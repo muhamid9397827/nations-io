@@ -5,7 +5,7 @@
  * the authoritative server in server/server.js.
  */
 import { Sim, TUNING, DIFFICULTY, POWERUPS } from './js/sim.js';
-import { COUNTRY_MAP, flagPath, loadFlags, countryName } from './js/flags.js';
+import { COUNTRY_MAP, flagPath, loadFlags, countryName, countryColor } from './js/flags.js';
 import { STRINGS, makeT, applyStaticTranslations } from './js/i18n.js';
 import { Sfx } from './js/audio.js';
 import { Renderer } from './js/render.js';
@@ -39,6 +39,7 @@ const R = {};
   ['energyFill', 'hud-energy-fill'], ['energyText', 'hud-energy-text'],
   ['hudRank', 'hud-rank'], ['hudKills', 'hud-kills'], ['hudExtra', 'hud-extra'],
   ['hudTime', 'hud-time'], ['hudAlive', 'hud-alive'], ['btnPause', 'btn-pause'],
+  ['mapBar', 'map-bar'], ['minimap', 'minimap'],
   ['hudTwist', 'hud-twist'], ['eventBanner', 'event-banner'], ['eventTag', 'event-tag'],
   ['eventTitle', 'event-title'], ['eventDesc', 'event-desc'], ['eventProgress', 'event-progress'],
   ['lbList', 'lb-list'], ['powerChips', 'power-chips'], ['killFeed', 'kill-feed'],
@@ -85,8 +86,14 @@ const R = {};
 const PROFILE_KEY = 'nations.profile.v1';
 const DEFAULT_PROFILE = {
   name: '', country: 'sy', lang: 'ar', sound: true, difficulty: 'normal',
-  stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0 }, server: '',
+  stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0 }, server: '',
 };
+function fmtShare(cells, mapCells) {
+  if (!mapCells || !(cells > 0)) return '0%';
+  const pct = (cells / mapCells) * 100;
+  if (pct < 10) return pct.toFixed(1) + '%';
+  return Math.round(pct) + '%';
+}
 function loadProfile() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}') || {}; } catch (e) { p = {}; }
@@ -101,6 +108,7 @@ function loadProfile() {
   out.stats.matches = Math.max(0, Number(out.stats.matches) || 0);
   out.stats.best = Math.max(0, Number(out.stats.best) || 0);
   out.stats.bestEnergy = Math.max(0, Number(out.stats.bestEnergy) || 0);
+  out.stats.bestLand = Math.max(0, Number(out.stats.bestLand) || 0);
   return out;
 }
 function saveProfile() {
@@ -297,6 +305,8 @@ function resetHudCache() {
   R.eventBanner.className = 'event-banner hidden';
   R.spectate.classList.add('hidden');
   R.lbList.innerHTML = '';
+  R.mapBar.innerHTML = '';
+  hudCache.lb = ''; hudCache.mapBar = ''; hudCache.lbKey = '';
   R.energyBar.classList.remove('mid', 'low', 'full');
   R.energyFill.style.width = '0%';
 }
@@ -316,7 +326,7 @@ function pruneFeed(now) {
 function rankPlayers(players) {
   const alive = [], dead = [];
   for (const p of players) (p.alive ? alive : dead).push(p);
-  alive.sort((a, b) => (b.energy || 0) - (a.energy || 0));
+  alive.sort((a, b) => ((b.cells || 0) - (a.cells || 0)) || ((b.energy || 0) - (a.energy || 0)));
   dead.sort((a, b) => (a.place || 999) - (b.place || 999));
   return alive.concat(dead);
 }
@@ -402,11 +412,12 @@ function paintHud(s) {
     if (String(ranked[i].id) === String(self.id)) { rank = i + 1; break; }
   }
   if (hudCache.rank !== rank) { hudCache.rank = rank; R.hudRank.textContent = '#' + (rank || '-'); }
-  const kills = t('hudKillsShort', { n: self.kills || 0 });
+  const kills = t('hudLandShort', { n: fmtShare(self.cells || 0, s.mapCells || 0) });
   if (hudCache.kills !== kills) { hudCache.kills = kills; R.hudKills.textContent = kills; }
 
   let extra = '';
-  if (Math.hypot(self.x, self.y) > (s.radius || 0) + 2) extra = t('hudOutside');
+  if (self.alive && Math.hypot(self.x, self.y) > (s.radius || 0) + 2) extra = t('hudOutside');
+  else if (self.alive && s.drawing) extra = t('hudDrawing');
   else if (self.overdrive > 0) extra = t('power_overdrive') + ' ' + self.overdrive.toFixed(1) + 's';
   else if (self.aegis > 0) extra = t('power_aegis') + ' ' + self.aegis.toFixed(1) + 's';
   if (hudCache.extra !== extra) { hudCache.extra = extra; R.hudExtra.textContent = extra; }
@@ -418,14 +429,37 @@ function paintHud(s) {
 
   let lb = '';
   const top = ranked.slice(0, 6);
+  const mapCells = s.mapCells || 0;
   for (let i = 0; i < top.length; i++) {
     const p = top[i];
     const me = String(p.id) === String(self.id);
     lb += `<li class="lb-row${me ? ' me' : ''}${p.alive ? '' : ' dead'}"><span class="lb-rank">${i + 1}</span>` +
       `<img src="${flagPath(p.country)}" alt="" draggable="false"><span class="lb-name">${esc(p.name)}</span>` +
-      `<span class="lb-energy">${p.alive ? Math.round(p.energy || 0) : '—'}</span></li>`;
+      `<span class="lb-energy" title="${esc(t('landLabel'))}">${p.alive ? fmtShare(p.cells || 0, mapCells) : '—'}</span></li>`;
   }
   if (hudCache.lb !== lb) { hudCache.lb = lb; R.lbList.innerHTML = lb; }
+
+  // Land ownership bar: each flag's share of the whole map.
+  let barKey = '';
+  const segs = [];
+  for (const p of ranked) {
+    if (!p.alive || !(p.cells > 0)) continue;
+    segs.push(p);
+    if (segs.length >= 8) break;
+  }
+  for (const p of segs) barKey += (p.country || '') + ':' + (p.cells || 0) + '|';
+  barKey += mapCells;
+  if (R.mapBar && hudCache.mapBar !== barKey) {
+    hudCache.mapBar = barKey;
+    let html = '';
+    for (const p of segs) {
+      const w = mapCells ? clamp(((p.cells || 0) / mapCells) * 100, 0.4, 100) : 0;
+      const me = String(p.id) === String(self.id);
+      html += `<i class="${me ? 'me' : ''}" style="width:${w.toFixed(2)}%;background:${countryColor(p.country)}"></i>`;
+    }
+    R.mapBar.innerHTML = html;
+    R.mapBar.title = t('mapBarTitle');
+  }
 
   if (s.twistId && hudCache.twist !== s.twistId) { hudCache.twist = s.twistId; setTwistPill(s.twistId); }
   paintEvent(s.event);
@@ -438,8 +472,13 @@ function paintHud(s) {
 function decorateEvents(events) {
   for (const e of events) {
     if (e.type === 'block') e._blockText = t('toastBlocked');
-    else if (e.type === 'clash') e._clashText = t('toastClash');
     else if (e.type === 'power') e._powerName = t('power_' + e.power);
+    else if (e.type === 'shield') e._shieldText = t('toastShield');
+    else if (e.type === 'claim' && e.stolen > 0) e._stolenText = t('toastStolen', { n: e.stolen });
+    else if (e.type === 'cut') {
+      e._cutByText = t('toastCut');
+      e._cutText = e.cause === 'energy' ? t('toastEnergyCut') : t('toastCutYou', { n: e.energy });
+    }
   }
 }
 
@@ -455,12 +494,18 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
       case 'dash': if (mine) sfx.play('dash'); break;
       case 'shield': if (mine) sfx.play('shield'); break;
       case 'block': if (mine || byMe) sfx.play('block'); break;
-      case 'clash': {
-        const p = getPos();
-        if (p && Math.hypot(e.x - p.x, e.y - p.y) < 210) sfx.play('clash');
+      case 'claim': if (mine) sfx.play('claim', { combo: Math.min(8, 1 + Math.floor(e.cells / 8)) }); break;
+      case 'cut': {
+        if (byMe && !mine) {
+          sfx.play('cut');
+          const victim = getPlayer(e.id);
+          if (victim) addFeed(esc(t('feedCutSelf', { name: victim.name })), 'self');
+        } else if (mine) {
+          sfx.play('hurt');
+          addFeed(esc(e.cause === 'energy' ? t('feedCutEnergy') : t('feedCutYou')), 'bad');
+        }
         break;
       }
-      case 'steal': if (mine) sfx.play('steal', { combo: 2 }); else if (victimMe) sfx.play('hurt'); break;
       case 'eliminate': {
         const victimName = String(e.name || '?');
         if (byMe && !mine) {
@@ -546,6 +591,7 @@ function resetJoystick() {
 function clearInputs() {
   keys.clear();
   resetJoystick();
+  mouse.active = false;
   dashQueued = false; shieldQueued = false;
 }
 
@@ -657,6 +703,7 @@ function paintSoloHud() {
     self, ranked, alive: sim.aliveCount,
     timeLeft: Math.max(0, TUNING.END_TIME - sim.time),
     twistId: sim.twistId, event: sim.event, radius: sim.radius,
+    mapCells: sim.mapCells, drawing: !!(self && self.trail && self.trail.length > 0),
   });
 }
 
@@ -668,10 +715,10 @@ function onSoloEnded() {
   for (let i = 0; i < ranked.length; i++) if (String(ranked[i].id) === 'me') { idx = i; break; }
   const place = (self && self.place) || idx + 1 || 1;
   const total = sim.players.length;
-  const prevBestEnergy = profile.stats.bestEnergy || 0;
-  const peak = Math.max(self.maxEnergy || 0, self.energy || 0);
-  const newBest = peak > prevBestEnergy + 0.5;
-  profile.stats.bestEnergy = Math.max(prevBestEnergy, Math.round(peak));
+  const prevBestLand = profile.stats.bestLand || 0;
+  const peak = Math.max(self.maxCells || 0, self.cells || 0);
+  const newBest = peak > prevBestLand;
+  profile.stats.bestLand = Math.max(prevBestLand, Math.round(peak));
   profile.stats.matches++;
   if (place === 1) profile.stats.wins++;
   if (!profile.stats.best || place < profile.stats.best) profile.stats.best = place;
@@ -681,7 +728,7 @@ function onSoloEnded() {
   showResult({
     mode: 'solo', place, total, reason: sim.endReason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : profile.country,
-    twistId: sim.twistId, self, newBest, roomWins: null,
+    twistId: sim.twistId, self, newBest, roomWins: null, mapCells: sim.mapCells,
   });
 }
 
@@ -714,11 +761,11 @@ function paintResult(d) {
   R.resultTwist.innerHTML = `<span>${esc(t('roundTwist'))}:</span> <b>${esc(t('twist_' + d.twistId))}</b>`;
   const s = d.self || {};
   const boxes = [
-    { label: t('statEnergy') + (d.newBest ? ' • ' + t('newBest') : ''), value: Math.round(s.maxEnergy || s.energy || 0), cls: 'gold' },
-    { label: t('statElims'), value: s.kills || 0, cls: 'cyan' },
-    { label: t('statStolen'), value: Math.round(s.energyStolen || 0), cls: '' },
-    { label: t('statOrbs'), value: s.orbsCollected || 0, cls: '' },
-    { label: t('statBlocks'), value: s.shieldBlocks || 0, cls: 'cyan' },
+    { label: t('statMaxLand') + (d.newBest ? ' • ' + t('newBest') : ''), value: Math.round(s.maxCells || s.cells || 0), cls: 'gold' },
+    { label: t('statShare'), value: fmtShare(s.maxCells || s.cells || 0, d.mapCells || 0), cls: 'cyan' },
+    { label: t('statClaimed'), value: s.cellsClaimed || 0, cls: '' },
+    { label: t('statStolen'), value: s.cellsStolen || 0, cls: '' },
+    { label: t('statCuts'), value: s.cuts || 0, cls: '' },
     { label: t('statTime'), value: fmtTime(s.aliveTime || 0), cls: 'green' },
   ];
   R.resultStats.innerHTML = boxes.map((b) =>
@@ -799,8 +846,20 @@ const mp = {
   inGame: false, ended: false,
   seed: 1, twistId: 'energyRush', time: 0, radius: 900, state: 'lobby',
   players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
+  grid: null, trails: new Map(), mapCells: 0,
   snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null,
 };
+
+function decodeTrails(obj) {
+  const out = new Map();
+  if (obj && typeof obj === 'object') {
+    for (const key of Object.keys(obj)) {
+      const flat = obj[key];
+      if (Array.isArray(flat) && flat.length >= 2) out.set(String(key), flat);
+    }
+  }
+  return out;
+}
 
 function setMpError(text, where) {
   const node = where === 'lobby' ? R.lobbyError : R.mpError;
@@ -875,6 +934,7 @@ function mpLeaveRoom() {
   mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false; mp.roundTime = TUNING.END_TIME;
   mp.players = []; mp.playerMap = new Map(); mp.orbs = new Map();
   mp.powerups = []; mp.meteors = []; mp.event = null; mp.snaps = []; mp.inputAcc = 0;
+  mp.grid = null; mp.trails = new Map(); mp.mapCells = 0;
   mp.autoJoin = null;
   setMpError('', 'connect');
   setMpError('', 'lobby');
@@ -1091,6 +1151,7 @@ function onMpRoom(room) {
     mode = 'attract';
     mp.inGame = false; mp.ended = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
     mp.orbs = new Map(); mp.powerups = []; mp.meteors = []; mp.event = null;
+    mp.grid = null; mp.trails = new Map(); mp.mapCells = 0;
     resetHudCache();
     lastTwistId = null;
     if (!attractSim || attractSim.state === 'ended') newAttractSim(); else renderer.reset(attractSim.seed);
@@ -1121,6 +1182,14 @@ function applyFullSnap(full, now) {
   mp.powerups = full.powerups || [];
   mp.meteors = full.meteors || [];
   mp.event = full.event || null;
+  mp.mapCells = full.mapCells || 0;
+  mp.grid = Array.isArray(full.territory) ? Int16Array.from(full.territory) : null;
+  mp.trails = decodeTrails(full.trails);
+  if (mp.grid) {
+    // Paint the initial map before the first frame so the round opens with real land.
+    renderer.terrSig = '';
+    renderer.terrOwner.fill(-1);
+  }
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps = [{ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId }];
 }
@@ -1172,6 +1241,10 @@ function onMpSnap(msg) {
   if (msg.powerups) mp.powerups = msg.powerups;
   if (msg.meteors) mp.meteors = msg.meteors;
   if ('event' in msg) mp.event = msg.event || null;
+  if (msg.terr && mp.grid) {
+    for (let i = 0; i + 1 < msg.terr.length; i += 2) mp.grid[msg.terr[i]] = msg.terr[i + 1];
+  }
+  if (msg.trails) mp.trails = decodeTrails(msg.trails);
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps.push({ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId });
   if (mp.snaps.length > 24) mp.snaps.splice(0, mp.snaps.length - 24);
@@ -1218,7 +1291,8 @@ function buildMpScene(now) {
     powerups = mp.powerups.map((pw) => ({ ...pw, ttl: Math.max(0, (pw.ttl || 0) - elapsed) }));
     meteors = mp.meteors.map((m) => (m.hit ? m : { ...m, timer: Math.max(0, (m.timer || 0) - elapsed) }));
   }
-  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event };
+  const territory = mp.grid ? { owner: mp.grid } : null;
+  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event, territory, trailMap: mp.trails, mapCells: mp.mapCells };
 }
 
 function updateMp(dt) {
@@ -1229,14 +1303,18 @@ function updateMp(dt) {
   renderer.render(scene, { attract: false }, dt);
   const selfScene = scene.players.find((p) => String(p.id) === String(mp.selfId)) || null;
   if (selfScene || mp.players.length) {
+    const selfFlat = mp.trails.get(String(mp.selfId));
     paintHud({
       self: selfScene,
       ranked: rankPlayers(scene.players),
       alive: scene.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0),
       timeLeft: Math.max(0, (mp.roundTime || TUNING.END_TIME) - scene.time),
       twistId: mp.twistId, event: scene.event, radius: scene.radius,
+      mapCells: mp.mapCells,
+      drawing: !!(selfScene && selfScene.alive && selfFlat && selfFlat.length > 0),
     });
   }
+  renderer.renderMinimap(R.minimap, scene, mp.selfId);
   if (!netClient || !netClient.connected) return;
   if (paused || mp.ended || scene.state !== 'playing' || !selfScene || !selfScene.alive) { mp.inputAcc = 0; dashQueued = false; shieldQueued = false; return; }
   mp.inputAcc = (mp.inputAcc || 0) + dt;
@@ -1260,10 +1338,10 @@ function onMpRoundEnd(msg) {
   const me = players.find((p) => String(p.id) === String(mp.selfId));
   const winner = players.find((p) => String(p.id) === String(msg.winnerId)) || players[0];
   if (!me) { toMenu(); toast(t('err_room_closed'), 3000); return; }
-  const prevBestEnergy = profile.stats.bestEnergy || 0;
-  const peak = Math.max(me.maxEnergy || 0, me.energy || 0);
-  const newBest = peak > prevBestEnergy + 0.5;
-  profile.stats.bestEnergy = Math.max(prevBestEnergy, Math.round(peak));
+  const prevBestLand = profile.stats.bestLand || 0;
+  const peak = Math.max(me.maxCells || 0, me.cells || 0);
+  const newBest = peak > prevBestLand;
+  profile.stats.bestLand = Math.max(prevBestLand, Math.round(peak));
   profile.stats.matches++;
   if ((me.place || 0) === 1) profile.stats.wins++;
   if (!profile.stats.best || me.place < profile.stats.best) profile.stats.best = me.place;
@@ -1273,7 +1351,7 @@ function onMpRoundEnd(msg) {
   showResult({
     mode: 'mp', place: me.place || players.length, total: players.length, reason: msg.reason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : 'sy',
-    twistId: msg.twistId || mp.twistId, self: me, newBest, roomWins: msg.roomWins || [],
+    twistId: msg.twistId || mp.twistId, self: me, newBest, roomWins: msg.roomWins || [], mapCells: mp.mapCells,
   });
 }
 
@@ -1542,6 +1620,7 @@ function frame(now) {
       const adt = paused ? 0 : dt;
       renderer.stepFx(adt);
       renderer.render(sim, { attract: false }, adt);
+      renderer.renderMinimap(R.minimap, sim, 'me');
       if (!paused && sim.state === 'playing') paintSoloHud();
     }
   } else if (mode === 'mp') {

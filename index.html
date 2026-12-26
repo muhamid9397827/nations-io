@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#070c18">
-  <meta name="description" content="NATIONS.IO — a fast flag arena game. Collect energy, dash, steal, shield and outlast the shrinking ring.">
-  <title>NATIONS.IO — Flag Arena</title>
+  <meta name="description" content="NATIONS.IO — the flag territory arena. Draw trails, close loops to paint the map with your flag, cut rivals and own the most land.">
+  <title>NATIONS.IO — خريطة الأمم | Flag Territory Arena</title>
   <link rel="icon" type="image/svg+xml" href="flags/sy.svg">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -46,6 +46,7 @@
           <span id="hud-alive" class="hud-alive">12</span>
         </div>
         <div id="hud-twist" class="twist-pill glass"></div>
+        <div id="map-bar" class="map-bar glass" aria-hidden="true"></div>
         <div id="event-banner" class="event-banner hidden">
           <span id="event-tag" class="event-tag"></span>
           <strong id="event-title"></strong>
@@ -61,6 +62,9 @@
             <span data-i18n="leaderboard">المتصدرون</span>
           </div>
           <ol id="lb-list"></ol>
+        </div>
+        <div class="minimap-wrap glass" aria-hidden="true">
+          <canvas id="minimap" width="132" height="132"></canvas>
         </div>
       </div>
     </div>
@@ -120,9 +124,9 @@
       </header>
 
       <div class="hero">
-        <div class="hero-eyebrow" data-i18n="brandTag">ساحة الأعلام</div>
-        <h1 data-i18n="heroTitle">ارفع علمك. اسرق الطاقة. احكم الحلبة.</h1>
-        <p data-i18n="heroSub">ساحة معركة سريعة تجمع دول العالم. اندفع عبر الخصوم، اسرق طاقتهم، فعّل الدرع في اللحظة المناسبة، واصمد داخل الحلبة المتقلصة.</p>
+        <div class="hero-eyebrow" data-i18n="brandTag">خريطة الأمم</div>
+        <h1 data-i18n="heroTitle">ارسم الخريطة. اقطع خطوط خصومك. احكم العالم.</h1>
+        <p data-i18n="heroSub">ابدأ بقطعة أرض بألوان علمك. اخرج ليظهر خط أثرك، ثم عُد إلى أرضك لتغلق الحلقة وتضمّ كل ما بداخلها. اقطع خطوط خصومك وسيطر على أكبر مساحة قبل أن تطبق العاصفة.</p>
       </div>
 
       <div class="menu-card glass-strong">
@@ -203,12 +207,12 @@
       </button>
       <h2 class="modal-title" data-i18n="howTitle">طريقة اللعب</h2>
       <div class="howto-grid">
-        <div class="howto-step"><span class="howto-num">1</span><div><strong data-i18n="how1Title">اجمع الطاقة</strong><p data-i18n="how1">مرّر فوق الكريات المتوهجة لشحن علمك. الكريات الذهبية تساوي ثلاثة أضعاف.</p></div></div>
-        <div class="howto-step"><span class="howto-num">2</span><div><strong data-i18n="how2Title">اندفع واسرق</strong><p data-i18n="how2">اندفع داخل خصم لتنتزع طاقته. إذا صادفت درعه فسترتدّ منه وتخسر طاقتك هباءً.</p></div></div>
-        <div class="howto-step"><span class="howto-num">3</span><div><strong data-i18n="how3Title">استخدم الدرع بذكاء</strong><p data-i18n="how3">الدرع يصدّ السرقات والشهب لثوانٍ. راقب حلقة الانتظار حول زر الدرع.</p></div></div>
-        <div class="howto-step"><span class="howto-num">4</span><div><strong data-i18n="how4Title">انتبه للحلبة</strong><p data-i18n="how4">تتقلص الحلبة طوال الجولة. خارجها تستنزف طاقتك بسرعة.</p></div></div>
-        <div class="howto-step"><span class="howto-num">5</span><div><strong data-i18n="how5Title">تكيّف مع الأحداث</strong><p data-i18n="how5">تغييرات الجولة والعواصف الشهابية واندفاع الذهب والإمدادات تجعل كل جولة مختلفة.</p></div></div>
-        <div class="howto-step"><span class="howto-num">6</span><div><strong data-i18n="how6Title">كن آخر علم</strong><p data-i18n="how6">آخر علم صامد يفوز. وإذا انتهى الوقت، يفوز صاحب أعلى طاقة.</p></div></div>
+        <div class="howto-step"><span class="howto-num">1</span><div><strong data-i18n="how1Title">اخرج وارسم خطًا</strong><p data-i18n="how1">عندما تخرج من أرضك يظهر خلف علمك خط متوهج. عُد إلى أرضك لتغلق الحلقة — كل ما بداخلها يصبح أرضك ومطبوعًا بعلمك.</p></div></div>
+        <div class="howto-step"><span class="howto-num">2</span><div><strong data-i18n="how2Title">اقطع الخطوط واقضم الأرض</strong><p data-i18n="how2">المس خط خصم لينقطع: يعود إلى قاعدته ويخسر طاقة. وأغلق حلقة حول أرض عدو لتضمّها إليك.</p></div></div>
+        <div class="howto-step"><span class="howto-num">3</span><div><strong data-i18n="how3Title">الدرع والاندفاع</strong><p data-i18n="how3">الدرع يجعل خطك غير قابل للقطع لثوانٍ ويصدّ الشهب. والاندفاع يمنحك سرعة للهرب أو الوصول إلى خط الخصم قبل أن يغلق.</p></div></div>
+        <div class="howto-step"><span class="howto-num">4</span><div><strong data-i18n="how4Title">احذر العاصفة</strong><p data-i18n="how4">الحلبة تتقلص طوال الجولة والعاصفة تلتهم الأراضي على الأطراف. خارجها تستنزف طاقتك بسرعة.</p></div></div>
+        <div class="howto-step"><span class="howto-num">5</span><div><strong data-i18n="how5Title">تكيّف مع الأحداث</strong><p data-i18n="how5">الشهب تحفر فجوات في الأراضي، واندفاع الذهب يغرق الخريطة بالطاقة، ولكل جولة تغييرها الخاص.</p></div></div>
+        <div class="howto-step"><span class="howto-num">6</span><div><strong data-i18n="how6Title">امتلك أكبر أرض</strong><p data-i18n="how6">من يفقد أرضه بالكامل يُقصى. وعند انتهاء الوقت يفوز العلم الذي يملك أكبر نسبة من الخريطة.</p></div></div>
       </div>
       <div class="howto-keys">
         <span class="key-chip"><kbd>Mouse</kbd> / <kbd>WASD</kbd></span>

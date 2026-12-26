@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, randomInt } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { Sim, TUNING, TWISTS, COUNTRY_IDS } from '../js/sim.js';
+import { Sim, TUNING, TWISTS, COUNTRY_IDS, GRID } from '../js/sim.js';
 import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode } from '../js/protocol.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -219,7 +219,7 @@ export function createGameServer(options = {}) {
     const code = makeCode();
     const room = {
       code, hostId: hostClient.id, state: 'lobby', bots: true, targetTotal: MP.TARGET_TOTAL,
-      members: new Map(), wins: new Map(), sim: null, loop: null, evQueue: [], orbsSent: new Map(),
+      members: new Map(), wins: new Map(), sim: null, loop: null, evQueue: [], orbsSent: new Map(), terrSent: null,
       tickAcc: 0, snapAcc: 0, lastTickAt: 0, rounds: 0, createdAt: Date.now(),
     };
     const member = { id: hostClient.id, name, country, client: hostClient };
@@ -271,6 +271,7 @@ export function createGameServer(options = {}) {
     room.rounds++;
     room.evQueue = [];
     room.orbsSent = new Map();
+    room.terrSent = sim.owner.slice();
     room.tickAcc = 0; room.snapAcc = 0;
     room.lastTickAt = performance.now();
 
@@ -301,6 +302,35 @@ export function createGameServer(options = {}) {
     for (const id of [...sent.keys()]) if (!current.has(id)) { orbsR.push(id); sent.delete(id); }
   }
 
+  /* Territory delta: flat [cellIndex, ownerCode, ...] pairs for cells whose owner changed. */
+  function diffTerritory(room, out) {
+    const sim = room.sim;
+    const cur = sim.owner, sent = room.terrSent;
+    let dirty = false;
+    for (let i = 0; i < cur.length; i++) {
+      if (cur[i] !== sent[i]) {
+        out.push(i, cur[i]);
+        sent[i] = cur[i];
+        dirty = true;
+      }
+    }
+    return dirty;
+  }
+
+  /* Trails for rendering: { playerId: [x0,y0,x1,y1,...] } sampled every other point. */
+  function encodeTrails(sim) {
+    const out = {};
+    for (const p of sim.players) {
+      if (!p.alive || p.trail.length === 0) continue;
+      const flat = [];
+      for (let i = 0; i < p.trail.length; i += 2) flat.push(Math.round(p.trail[i].x), Math.round(p.trail[i].y));
+      const last = p.trail[p.trail.length - 1];
+      flat.push(Math.round(last.x), Math.round(last.y));
+      out[p.id] = flat;
+    }
+    return out;
+  }
+
   function buildSnap(room, full) {
     const sim = room.sim;
     const msg = {
@@ -310,6 +340,7 @@ export function createGameServer(options = {}) {
       state: sim.state,
       radius: Math.round(sim.radius * 10) / 10,
       players: sim.players.map(encodePlayer),
+      trails: encodeTrails(sim),
       powerups: sim.powerups.map((pw) => ({ id: pw.id, type: pw.type, x: Math.round(pw.x), y: Math.round(pw.y), ttl: Math.round(pw.ttl * 10) / 10 })),
       meteors: sim.meteors.map((m) => ({ x: Math.round(m.x), y: Math.round(m.y), r: m.r, timer: Math.round(Math.max(0, m.timer) * 100) / 100, hit: !!m.hit, impactT: Math.round((m.impactT || 0) * 100) / 100 })),
       event: sim.event ? { type: sim.event.type, phase: sim.event.phase, t: Math.round(sim.event.t * 100) / 100, warn: sim.event.warn, dur: sim.event.dur } : null,
@@ -319,8 +350,12 @@ export function createGameServer(options = {}) {
       msg.seed = sim.seed;
       msg.twistId = sim.twistId;
       msg.difficulty = sim.difficulty;
+      msg.mapCells = sim.mapCells;
       msg.orbs = sim.orbs.map(encodeOrb);
+      msg.territory = Array.from(sim.owner);
+      msg.gridN = GRID.N;
       room.orbsSent = new Map(sim.orbs.map((o) => [o.id, { x: o.x, y: o.y, lifeQ: o.temp ? Math.ceil(o.life * 4) : 0, type: o.type }]));
+      room.terrSent = sim.owner.slice();
     } else {
       const ev = room.evQueue; room.evQueue = [];
       if (ev.length) msg.ev = ev;
@@ -328,6 +363,8 @@ export function createGameServer(options = {}) {
       diffOrbs(room, orbsU, orbsR);
       if (orbsU.length) msg.orbsU = orbsU;
       if (orbsR.length) msg.orbsR = orbsR;
+      const terr = [];
+      if (diffTerritory(room, terr)) msg.terr = terr;
     }
     return msg;
   }
@@ -378,6 +415,7 @@ export function createGameServer(options = {}) {
     room.state = 'ended';
     room.evQueue = [];
     room.orbsSent = new Map();
+    room.terrSent = null;
 
     const winnerId = sim.winnerId != null ? String(sim.winnerId) : null;
     const reason = sim.endReason || 'time';
@@ -387,8 +425,10 @@ export function createGameServer(options = {}) {
     const players = sim.players.map((p) => ({
       id: p.id, name: p.name, country: p.country, isBot: !!p.isBot, alive: !!p.alive,
       place: p.place || 0, energy: Math.round(p.energy), maxEnergy: Math.round(p.maxEnergy || p.energy),
-      kills: p.kills || 0, energyStolen: Math.round(p.energyStolen || 0), orbsCollected: p.orbsCollected || 0,
-      shieldBlocks: p.shieldBlocks || 0, dashes: p.dashes || 0, aliveTime: Math.round((p.aliveTime || 0) * 10) / 10,
+      cells: p.cells || 0, maxCells: p.maxCells || 0, cellsClaimed: p.cellsClaimed || 0, cellsStolen: p.cellsStolen || 0,
+      cuts: p.cuts || 0, timesCut: p.timesCut || 0, kills: p.kills || 0,
+      orbsCollected: p.orbsCollected || 0, shieldBlocks: p.shieldBlocks || 0, dashes: p.dashes || 0,
+      aliveTime: Math.round((p.aliveTime || 0) * 10) / 10,
     })).sort((a, b) => (a.place || 999) - (b.place || 999));
 
     const roomWins = [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country, wins: room.wins.get(m.id) || 0 }))
@@ -407,6 +447,7 @@ export function createGameServer(options = {}) {
     room.state = 'lobby';
     room.evQueue = [];
     room.orbsSent = new Map();
+    room.terrSent = null;
     sendRoom(room);
   }
 

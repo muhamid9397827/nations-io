@@ -309,6 +309,13 @@ html[dir="rtl"] .mode-arrow svg { transform: scaleX(-1); }
 }
 .twist-pill b { color: #d7d0ff; font-weight: 800; }
 .twist-pill i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--violet); margin-inline-end: 6px; box-shadow: 0 0 8px var(--violet); }
+.map-bar {
+  display: flex; width: min(290px, 46vw); height: 9px; border-radius: 999px; overflow: hidden;
+  background: rgba(8, 14, 28, 0.72); border: 1px solid var(--line); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+.map-bar:empty { display: none; }
+.map-bar i { display: block; height: 100%; min-width: 2px; transition: width 0.25s ease; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2); }
+.map-bar i.me { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.9); }
 
 .event-banner {
   position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -350,6 +357,12 @@ html[dir="rtl"] .mode-arrow svg { transform: scaleX(-1); }
 .lb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .lb-energy { font-weight: 800; color: var(--gold); font-size: 11px; text-align: end; font-variant-numeric: tabular-nums; min-width: 24px; }
 .lb-row.dead .lb-energy { color: #9aa9bd; }
+.minimap-wrap {
+  margin-top: 8px; margin-inline-start: auto; width: 148px; max-width: 100%; aspect-ratio: 1 / 1; padding: 3px;
+  border-radius: 50%; overflow: hidden; background: rgba(8, 14, 28, 0.8); border: 1px solid var(--line);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3), 0 0 0 3px rgba(94, 231, 255, 0.05);
+}
+.minimap-wrap canvas { display: block; width: 100%; height: 100%; border-radius: 50%; }
 
 .power-chips { position: absolute; top: 112px; inset-inline-start: max(14px, env(safe-area-inset-left)); display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none; }
 .power-chip {
@@ -641,6 +654,8 @@ html[dir="rtl"] .mode-arrow svg { transform: scaleX(-1); }
   .lb-row img { width: 21px; height: 14px; }
   .lb-energy { font-size: 9.5px; min-width: 20px; }
   .lb-rank { font-size: 9px; }
+  .minimap-wrap { width: 96px; margin-top: 6px; padding: 2px; }
+  .map-bar { width: min(230px, 52vw); height: 8px; }
   .power-chips { top: 138px; inset-inline-start: 8px; gap: 4px; }
   .power-chip { font-size: 10px; padding: 4px 8px 5px 7px; }
   .kill-feed { bottom: 158px; inset-inline-end: 8px; font-size: 10.5px; }

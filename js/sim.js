@@ -1,7 +1,15 @@
 /*
- * NATIONS.IO — shared deterministic arena simulation.
+ * NATIONS.IO — shared deterministic "Flag Map" simulation.
+ *
+ * Every player owns real territory on a square grid. Leave your land and you
+ * draw a glowing trail in your flag's colours; return to your own land to
+ * close the loop and paint everything inside with your claim. Touch a rival's
+ * trail to cut it and send them back home. The arena shrinks like a storm and
+ * erodes land on the rim. Most land when the clock runs out (or last flag
+ * standing) wins.
+ *
  * This module is pure JavaScript (no DOM) and runs both in the browser
- * (solo rounds, prediction) and in Node.js (authoritative multiplayer server).
+ * (solo rounds, attract mode) and in Node.js (authoritative multiplayer server).
  */
 
 export const COUNTRY_IDS = [
@@ -17,30 +25,45 @@ export const BOT_NAMES = [
   'Idris', 'Sera', 'Adel', 'Lamar', 'Hadi', 'Jana', 'Qasim', 'Dalia', 'Amir', 'Farah', 'Sultan', 'Zina',
 ];
 
+/* Territory grid: 24px cells over a 1920×1920 world centred on (0, 0). */
+export const GRID = { N: 80, CELL: 24, HALF: 960, SIZE: 1920 };
+
 export const TUNING = {
-  MAX_ENERGY: 180,
-  START_ENERGY: 44,
-  DASH_COST: 11,
-  DASH_CD: 1.25,
-  DASH_TIME: 0.3,
-  DASH_IMPULSE: 660,
-  SHIELD_COST: 18,
-  SHIELD_CD: 4.2,
-  SHIELD_TIME: 2.6,
-  ACCEL: 2650,
-  DRAG: 6.6,
-  ORB_VALUE: 3,
-  GOLD_VALUE: 9,
+  MAX_ENERGY: 160,
+  START_ENERGY: 55,
+  DASH_COST: 12,
+  DASH_CD: 1.3,
+  DASH_TIME: 0.28,
+  DASH_IMPULSE: 640,
+  SHIELD_COST: 20,
+  SHIELD_CD: 4.5,
+  SHIELD_TIME: 2.8,
+  SPEED: 288,
+  STEER: 9.5,
+  PLAYER_R: 13,
+  TRAIL_STEP: 8,
+  TRAIL_WIDTH: 9,
+  CUT_DIST: 17,
+  CLAIM_MIN_LEN: 46,
+  CLAIM_ENERGY_PER_CELL: 0.5,
+  CLAIM_ENERGY_CAP: 38,
+  CELL_DRAIN: 2.6,
+  HOME_REGEN: 5.5,
+  CUT_PENALTY: 0.18,
+  RECALL_LOCK: 0.45,
+  HOME_HALF: 3, // starting plot: 6×6 cells
   START_RADIUS: 900,
-  MIN_RADIUS: 135,
-  SHRINK_TIME: 162,
-  END_TIME: 172,
-  OUT_DRAIN: 7,
-  METEOR_DAMAGE: 15,
+  MIN_RADIUS: 250,
+  SHRINK_TIME: 140,
+  END_TIME: 150,
+  OUT_DRAIN: 10,
+  METEOR_DAMAGE: 14,
+  METEOR_CRATER: 0.7,
+  ORB_VALUE: 4,
+  GOLD_VALUE: 10,
+  ORB_COUNT: 120,
   COMBO_WINDOW: 3.2,
-  PLAYER_BASE_R: 20,
-  PLAYER_R_SCALE: 2.42,
-  FLAG_RATIO: 0.64,
+  BOT_GRACE: 2.0,
 };
 
 export const POWERUPS = {
@@ -53,26 +76,42 @@ export const POWERUP_KEYS = Object.keys(POWERUPS);
 
 /* Each round gets one twist so no two rounds feel identical. */
 export const TWISTS = {
-  energyRush: { orbMult: 1.25, density: 1.22, color: '#7dffb2' },
-  swiftBlades: { dashCost: 9, dashCd: 0.96, stealMult: 1.1, color: '#6ee7ff' },
-  fortress: { shieldTime: 3.5, shieldCost: 15, color: '#a5b4fc' },
-  goldenHour: { goldChance: 0.2, powerEvery: 0.62, color: '#ffd166' },
-  tightArena: { startRadius: 790, shrinkTime: 140, color: '#ff8a8a' },
-  giants: { startEnergy: 62, color: '#f0abfc' },
-  meteorSeason: { eventEvery: 0.64, meteorCount: 2, color: '#ff9f43' },
+  energyRush: { orbMult: 1.3, density: 1.2, color: '#7dffb2' },
+  swiftBlades: { dashCost: 9, dashCd: 0.95, color: '#6ee7ff' },
+  fortress: { shieldTime: 3.7, shieldCost: 15, color: '#a5b4fc' },
+  goldenHour: { goldChance: 0.22, powerEvery: 0.6, color: '#ffd166' },
+  tightArena: { startRadius: 780, shrinkTime: 120, color: '#ff8a8a' },
+  giants: { startEnergy: 82, color: '#f0abfc' },
+  meteorSeason: { eventEvery: 0.62, meteorCount: 2, color: '#ff9f43' },
 };
 export const TWIST_KEYS = Object.keys(TWISTS);
 
 export const DIFFICULTY = {
-  easy: { reaction: 0.52, aggression: 0.4, shieldSkill: 0.28, prediction: 0.12, dashSkill: 0.42, edgeCare: 0.7, label: 'Easy' },
-  normal: { reaction: 0.3, aggression: 0.62, shieldSkill: 0.58, prediction: 0.38, dashSkill: 0.62, edgeCare: 0.85, label: 'Normal' },
-  hard: { reaction: 0.15, aggression: 0.82, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1, label: 'Hard' },
-  insane: { reaction: 0.065, aggression: 0.93, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1, label: 'Insane' },
+  easy: { reaction: 0.5, aggression: 0.35, shieldSkill: 0.3, prediction: 0.15, dashSkill: 0.4, edgeCare: 0.72, reach: 110, greed: 86, label: 'Easy' },
+  normal: { reaction: 0.3, aggression: 0.58, shieldSkill: 0.58, prediction: 0.4, dashSkill: 0.62, edgeCare: 0.86, reach: 136, greed: 106, label: 'Normal' },
+  hard: { reaction: 0.15, aggression: 0.8, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1.0, reach: 162, greed: 126, label: 'Hard' },
+  insane: { reaction: 0.07, aggression: 0.92, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1.06, reach: 188, greed: 144, label: 'Insane' },
 };
 
-const BOT_PROFILES = ['raider', 'tactician', 'forager', 'survivor', 'trickster'];
-const BOT_GRACE = 4.0; // opening seconds during which bots only defend, never hunt players
+const BOT_PROFILES = ['raider', 'tactician', 'gardener', 'survivor', 'trickster'];
 const ORB_TYPES = { normal: 0, gold: 1, tempGold: 2 };
+
+const N = GRID.N;
+const CELL = GRID.CELL;
+const HALF = GRID.HALF;
+const NN = N * N;
+
+const CELL_X = new Float32Array(NN);
+const CELL_Y = new Float32Array(NN);
+const CELL_DIST = new Float32Array(NN);
+for (let gy = 0; gy < N; gy++) {
+  for (let gx = 0; gx < N; gx++) {
+    const i = gy * N + gx;
+    const x = (gx + 0.5) * CELL - HALF;
+    const y = (gy + 0.5) * CELL - HALF;
+    CELL_X[i] = x; CELL_Y[i] = y; CELL_DIST[i] = Math.hypot(x, y);
+  }
+}
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const hypot = Math.hypot;
@@ -86,10 +125,6 @@ function mulberry32(seed) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-export function radiusForEnergy(energy) {
-  return TUNING.PLAYER_BASE_R + Math.sqrt(Math.max(0, energy)) * TUNING.PLAYER_R_SCALE;
 }
 
 export class Sim {
@@ -107,7 +142,6 @@ export class Sim {
     this.humans = (opts.humans || (opts.human ? [opts.human] : [])).map((h) => ({ ...h }));
     this.botCount = Math.max(0, opts.botCount ?? 0);
     this.endOnHumanDeath = opts.endOnHumanDeath ?? (this.humans.length === 1 && this.botCount > 0);
-    this.cheatDebug = false;
 
     this.startRadius = this.twist.startRadius || TUNING.START_RADIUS;
     this.shrinkTime = this.twist.shrinkTime || TUNING.SHRINK_TIME;
@@ -132,7 +166,18 @@ export class Sim {
     this.totalHumans = this.humans.length;
     this.humanIds = new Set(this.humans.map((h) => String(h.id)));
 
+    // Territory state: owner[i] = player.idx (1-based) or 0 for neutral.
+    this.owner = new Int16Array(NN);
+    this.counts = new Int32Array(this.humans.length + this.botCount + 1);
+    this._blocked = new Uint8Array(NN);
+    this._seen = new Uint8Array(NN);
+    this._queue = new Int32Array(NN);
+    this._erodeT = 0;
+    this.mapCells = 0;
+
     this._createPlayers();
+    this._placeHomes();
+    for (let i = 0; i < NN; i++) if (CELL_DIST[i] <= this.startRadius) this.mapCells++;
     this._seedOrbs();
     this._setupBots();
     this.aliveCount = this.players.filter((p) => p.alive).length;
@@ -140,25 +185,34 @@ export class Sim {
 
   /* ------------------------------------------------------------------ setup */
 
+  _newPlayer(fields) {
+    return {
+      ...fields,
+      energy: TUNING.START_ENERGY, alive: true, x: 0, y: 0, vx: 0, vy: 0, angle: 0, radius: TUNING.PLAYER_R,
+      shield: 0, shieldCd: 0, dashCd: 0, dashTime: 0, dashDx: 1, dashDy: 0,
+      overdrive: 0, aegis: 0, magnet: 0, hitFlash: 0, place: 0,
+      cells: 0, maxCells: 0, cellsClaimed: 0, cellsStolen: 0, cuts: 0, timesCut: 0, kills: 0,
+      orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
+      aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
+      trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
+      recallT: 0, _cutBlockCd: 0, autoPilot: false, _idleX: 0, _idleY: 0,
+      input: { x: 0, y: 0, dash: false, shield: false },
+      bot: null,
+    };
+  }
+
   _createPlayers() {
     const usedNames = new Set();
     const usedCountries = new Set();
+    let idx = 0;
     const humans = this.humans.map((h, i) => {
       const name = this._cleanName(h.name, `Player ${i + 1}`);
       usedNames.add(name.toLowerCase());
       const country = this._cleanCountry(h.country, usedCountries);
       usedCountries.add(country);
-      return {
-        id: String(h.id ?? `h${i + 1}`), name, country,
-        isBot: false, isHuman: true,
-        energy: TUNING.START_ENERGY, alive: true, x: 0, y: 0, vx: 0, vy: 0, angle: 0,
-        shield: 0, shieldCd: 0, dashCd: 0, dashTime: 0, dashDx: 1, dashDy: 0,
-        overdrive: 0, aegis: 0, magnet: 0, hitFlash: 0, place: 0,
-        kills: 0, orbsCollected: 0, energyStolen: 0, energyLost: 0, dashes: 0, dashHits: 0,
-        shieldBlocks: 0, combo: 0, comboT: 0, aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
-        input: { x: 0, y: 0, dash: false, shield: false },
-        bot: null,
-      };
+      return this._newPlayer({
+        id: String(h.id ?? `h${i + 1}`), name, country, isBot: false, isHuman: true, idx: ++idx,
+      });
     });
 
     const bots = [];
@@ -173,44 +227,90 @@ export class Sim {
       usedNames.add(name.toLowerCase());
       const country = this._cleanCountry(null, usedCountries);
       usedCountries.add(country);
-      bots.push({
-        id: `b${i + 1}`, name, country, isBot: true, isHuman: false,
-        energy: TUNING.START_ENERGY, alive: true, x: 0, y: 0, vx: 0, vy: 0, angle: 0,
-        shield: 0, shieldCd: 0, dashCd: 0, dashTime: 0, dashDx: 1, dashDy: 0,
-        overdrive: 0, aegis: 0, magnet: 0, hitFlash: 0, place: 0,
-        kills: 0, orbsCollected: 0, energyStolen: 0, energyLost: 0, dashes: 0, dashHits: 0,
-        shieldBlocks: 0, combo: 0, comboT: 0, aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
-        input: { x: 0, y: 0, dash: false, shield: false },
-        bot: null,
-      });
+      bots.push(this._newPlayer({
+        id: `b${i + 1}`, name, country, isBot: true, isHuman: false, idx: ++idx,
+      }));
     }
 
     this.players = [...humans, ...bots];
-    const startEnergy = (this.twist.startEnergy || TUNING.START_ENERGY);
-    const n = this.players.length;
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    this.players.forEach((p, i) => {
+    const startEnergy = this.twist.startEnergy || TUNING.START_ENERGY;
+    for (const p of this.players) {
       p.energy = startEnergy;
-      p.maxEnergy = Math.max(p.energy, TUNING.START_ENERGY);
-      p.radius = radiusForEnergy(p.energy);
-      let placed = false;
-      for (let attempt = 0; attempt < 40 && !placed; attempt++) {
-        const a = i * golden + this.rng() * 0.9 + attempt * 0.7;
-        const rr = Math.sqrt(0.12 + this.rng() * 0.55) * this.startRadius * 0.82;
-        const x = Math.cos(a) * rr;
-        const y = Math.sin(a) * rr;
-        const clash = this.players.some((o) => o !== p && o.x === 0 && o.y === 0);
-        if (!clash && this.players.every((o) => o === p || hypot(o.x - x, o.y - y) > 190)) {
-          p.x = x; p.y = y; placed = true;
+      p.maxEnergy = Math.max(startEnergy, TUNING.START_ENERGY);
+    }
+  }
+
+  _placeHomes() {
+    const n = this.players.length;
+    if (!n) return;
+    const placed = [];
+    const half = TUNING.HOME_HALF;
+    const spacing = Math.min(205, Math.max(120, this.startRadius * 0.24));
+    const maxCenter = Math.max(60, this.startRadius * 0.86 - CELL * half);
+    const claimSquare = (p, gx0, gy0) => {
+      let sx = 0, sy = 0, count = 0;
+      for (let dy = 0; dy < half * 2; dy++) {
+        for (let dx = 0; dx < half * 2; dx++) {
+          const i = (gy0 + dy) * N + (gx0 + dx);
+          this.owner[i] = p.idx;
+          sx += CELL_X[i]; sy += CELL_Y[i]; count++;
         }
       }
-      if (!placed) {
-        const a = i * golden;
-        p.x = Math.cos(a) * this.startRadius * 0.55;
-        p.y = Math.sin(a) * this.startRadius * 0.55;
+      this.counts[p.idx] = count;
+      p.x = sx / count; p.y = sy / count;
+      p.angle = Math.atan2(-p.y, -p.x) || 0;
+      p.cells = count; p.maxCells = count;
+      p._idleX = p.x; p._idleY = p.y;
+      placed.push({ x: p.x, y: p.y });
+    };
+    const squareFits = (gx0, gy0) => {
+      if (gx0 < 1 || gy0 < 1 || gx0 + half * 2 >= N || gy0 + half * 2 >= N) return false;
+      for (let dy = 0; dy < half * 2; dy++) {
+        for (let dx = 0; dx < half * 2; dx++) {
+          const i = (gy0 + dy) * N + (gx0 + dx);
+          if (CELL_DIST[i] > this.startRadius - 2 || this.owner[i] !== 0) return false;
+        }
       }
-      p.angle = Math.atan2(-p.y, -p.x) + Math.PI;
-    });
+      return true;
+    };
+    for (let pi = 0; pi < n; pi++) {
+      const p = this.players[pi];
+      let ok = false;
+      for (let attempt = 0; attempt < 320 && !ok; attempt++) {
+        let hx, hy;
+        if (attempt < 200) {
+          const a = this.rng() * Math.PI * 2;
+          const rr = Math.sqrt(0.015 + this.rng() * 0.6) * maxCenter;
+          hx = Math.cos(a) * rr; hy = Math.sin(a) * rr;
+        } else {
+          const a = pi * 2.399963 + attempt * 0.57;
+          const rr = Math.sqrt(((pi + 0.5 + (attempt - 200) * 0.41) / (n + 80))) * maxCenter;
+          hx = Math.cos(a) * rr; hy = Math.sin(a) * rr;
+        }
+        if (placed.some((q) => hypot(q.x - hx, q.y - hy) < spacing)) continue;
+        const gx0 = Math.floor((hx + HALF) / CELL) - half;
+        const gy0 = Math.floor((hy + HALF) / CELL) - half;
+        if (!squareFits(gx0, gy0)) continue;
+        claimSquare(p, gx0, gy0);
+        ok = true;
+      }
+      if (!ok) {
+        // Extremely crowded / heavily twisted arena: take the free square closest to the centre.
+        let best = null, bestD = 1e18;
+        for (let gy0 = half + 1; gy0 < N - half * 2 - 1; gy0 += 2) {
+          for (let gx0 = half + 1; gx0 < N - half * 2 - 1; gx0 += 2) {
+            if (!squareFits(gx0, gy0)) continue;
+            const cx = (gx0 + half) * CELL - HALF, cy = (gy0 + half) * CELL - HALF;
+            const d = cx * cx + cy * cy;
+            if (d < bestD) { bestD = d; best = { gx0, gy0 }; }
+          }
+        }
+        if (best) claimSquare(p, best.gx0, best.gy0);
+        else {
+          p.x = 0; p.y = 0; placed.push({ x: 0, y: 0 });
+        }
+      }
+    }
   }
 
   _cleanName(raw, fallback) {
@@ -229,30 +329,58 @@ export class Sim {
   }
 
   _seedOrbs() {
-    const count = Math.round((250 + (this.players.length - 2) * 2) * (this.twist.density || 1));
-    for (let i = 0; i < count; i++) this._spawnOrb(this.startRadius * 0.93, false, false);
-  }
-
-  _spawnOrb(maxR, temp = false, forceGold = false) {
-    const ang = this.rng() * Math.PI * 2;
-    const rr = Math.sqrt(this.rng()) * Math.max(80, maxR);
-    const goldChance = this.twist.goldChance || 0.085;
-    const isGold = forceGold || this.rng() < goldChance;
-    const type = temp ? ORB_TYPES.tempGold : isGold ? ORB_TYPES.gold : ORB_TYPES.normal;
-    const orb = {
-      id: this.nextOrbId++, x: Math.cos(ang) * rr, y: Math.sin(ang) * rr, type,
-      value: isGold || temp ? TUNING.GOLD_VALUE : TUNING.ORB_VALUE,
-      temp, life: temp ? 10.5 : 0, phase: this.rng() * Math.PI * 2,
-    };
-    if (!temp && (this.twist.orbMult || 1) !== 1) orb.value = Math.round(orb.value * this.twist.orbMult);
-    this.orbs.push(orb);
-    return orb;
+    const count = Math.round(TUNING.ORB_COUNT * (this.twist.density || 1));
+    for (let i = 0; i < count; i++) this._spawnOrb(this.startRadius * 0.92, false, false);
   }
 
   _orbPoint(maxR) {
     const ang = this.rng() * Math.PI * 2;
     const rr = Math.sqrt(this.rng()) * Math.max(70, maxR);
     return { x: Math.cos(ang) * rr, y: Math.sin(ang) * rr };
+  }
+
+  _spawnOrb(maxR, temp = false, forceGold = false) {
+    const goldChance = this.twist.goldChance ?? 0.09;
+    const isGold = forceGold || this.rng() < goldChance;
+    const type = temp ? ORB_TYPES.tempGold : isGold ? ORB_TYPES.gold : ORB_TYPES.normal;
+    let pt = null;
+    for (let attempt = 0; attempt < 7; attempt++) {
+      const cand = this._orbPoint(maxR);
+      if (CELL_DIST[this._clampCell(cand.x, cand.y)] > this.radius) continue;
+      const ow = this._ownerAt(cand.x, cand.y);
+      if (ow === 0 || attempt >= 4) { pt = cand; if (ow === 0) break; }
+    }
+    if (!pt) pt = this._orbPoint(maxR);
+    let value = isGold || temp ? TUNING.GOLD_VALUE : TUNING.ORB_VALUE;
+    if (!temp && (this.twist.orbMult || 1) !== 1) value = Math.round(value * this.twist.orbMult);
+    const orb = {
+      id: this.nextOrbId++, x: pt.x, y: pt.y, type, value, temp,
+      life: temp ? 10.5 : 0, phase: this.rng() * Math.PI * 2,
+    };
+    this.orbs.push(orb);
+    return orb;
+  }
+
+  /* --------------------------------------------------------------- grid API */
+
+  _ownerAt(x, y) {
+    const gx = Math.floor((x + HALF) / CELL);
+    const gy = Math.floor((y + HALF) / CELL);
+    if (gx < 0 || gy < 0 || gx >= N || gy >= N) return -1;
+    return this.owner[gy * N + gx];
+  }
+
+  _cellAt(x, y) {
+    const gx = Math.floor((x + HALF) / CELL);
+    const gy = Math.floor((y + HALF) / CELL);
+    if (gx < 0 || gy < 0 || gx >= N || gy >= N) return -1;
+    return gy * N + gx;
+  }
+
+  _clampCell(x, y) {
+    const gx = clamp(Math.floor((x + HALF) / CELL), 0, N - 1);
+    const gy = clamp(Math.floor((y + HALF) / CELL), 0, N - 1);
+    return gy * N + gx;
   }
 
   /* -------------------------------------------------------------------- bots */
@@ -266,279 +394,351 @@ export class Sim {
   _createBotAI() {
     const profile = BOT_PROFILES[Math.floor(this.rng() * BOT_PROFILES.length)];
     const d = this.diff;
-    const quality = 0.82 + this.rng() * 0.36;
+    const q = 0.86 + this.rng() * 0.28;
+    const reachMult = profile === 'raider' ? 1.12 : profile === 'tactician' ? 0.95 : profile === 'gardener' ? 1.0 : profile === 'survivor' ? 0.84 : 1.03;
+    const greedMult = profile === 'raider' ? 1.05 : profile === 'tactician' ? 0.92 : profile === 'gardener' ? 1.08 : profile === 'survivor' ? 0.85 : 0.98;
     return {
       profile,
-      reaction: d.reaction * (0.8 + this.rng() * 0.45),
-      aggression: clamp(d.aggression * quality * (profile === 'raider' ? 1.18 : profile === 'survivor' ? 0.82 : 1), 0.2, 1),
-      shieldSkill: clamp(d.shieldSkill * quality * (profile === 'tactician' ? 1.1 : 1), 0.1, 1),
-      prediction: clamp(d.prediction * quality, 0, 0.98),
-      dashSkill: clamp(d.dashSkill * quality, 0.15, 1),
+      reaction: d.reaction * (0.82 + this.rng() * 0.42),
+      aggression: clamp(d.aggression * q * (profile === 'raider' ? 1.16 : profile === 'gardener' ? 0.84 : 1), 0.15, 1),
+      shieldSkill: clamp(d.shieldSkill * q * (profile === 'tactician' ? 1.1 : 1), 0.08, 1),
+      prediction: clamp(d.prediction * (profile === 'tactician' ? 1.08 : 1), 0, 0.97),
+      dashSkill: clamp(d.dashSkill * q, 0.15, 1),
       edgeCare: d.edgeCare,
+      reach: d.reach * reachMult * (0.9 + this.rng() * 0.2),
+      greed: d.greed * greedMult * (0.9 + this.rng() * 0.2),
+      mode: 'rest',
+      planActive: false,
+      wasTrail: false,
+      wps: null,
+      wp: 0,
+      home: null,
+      homeT: 0,
+      trailBudget: 1000,
+      maxTrailT: 6,
+      nextHuntT: 0,
       thinkT: this.rng() * 0.25,
-      intent: { type: 'orb', x: 0, y: 0, enemyId: null },
-      targetOrbId: null,
-      orbitSide: this.rng() < 0.5 ? 1 : -1,
-      strafeT: 0,
+      emgT: this.rng() * 0.1,
+      dashTryT: 0,
+      dodge: null,
       wantShield: false,
       shieldReason: null,
-      lastThreatId: null,
-      dashDelay: 0,
-      roamT: 0,
-      roamX: 0,
-      roamY: 0,
-      afterDashT: 0,
+      cutId: null,
+      cutT: 0,
     };
+  }
+
+  _distToTrail(x, y, trail) {
+    let best = 1e18;
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const dx = trail[i].x - x, dy = trail[i].y - y;
+      const d = dx * dx + dy * dy;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  }
+
+  _nearestOnTrail(x, y, trail) {
+    let best = 1e18, bx = trail[0].x, by = trail[0].y;
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const dx = trail[i].x - x, dy = trail[i].y - y;
+      const d = dx * dx + dy * dy;
+      if (d < best) { best = d; bx = trail[i].x; by = trail[i].y; }
+    }
+    return { x: bx, y: by, d: Math.sqrt(best) };
+  }
+
+  _nearestOwnCell(b, x, y, maxRing = 26) {
+    const cx = clamp(Math.floor((x + HALF) / CELL), 0, N - 1);
+    const cy = clamp(Math.floor((y + HALF) / CELL), 0, N - 1);
+    for (let r = 0; r <= maxRing; r++) {
+      let best = -1, bd = 1e18;
+      for (let dy = -r; dy <= r; dy++) {
+        const gy = cy + dy;
+        if (gy < 0 || gy >= N) continue;
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const gx = cx + dx;
+          if (gx < 0 || gx >= N) continue;
+          const i = gy * N + gx;
+          if (this.owner[i] !== b.idx) continue;
+          const ddx = CELL_X[i] - x, ddy = CELL_Y[i] - y;
+          const d = ddx * ddx + ddy * ddy;
+          if (d < bd) { bd = d; best = i; }
+        }
+      }
+      if (best >= 0) return { x: CELL_X[best], y: CELL_Y[best], found: true, d: Math.sqrt(bd) };
+    }
+    return { x: 0, y: 0, found: false, d: 1e9 };
+  }
+
+  _botPlanLoop(b, R) {
+    const ai = b.bot;
+    const depthMax = ai.reach * (0.82 + this.rng() * 0.4);
+    const widthMax = ai.greed * (0.82 + this.rng() * 0.4);
+    const energyScale = clamp(b.energy / 48, 0.6, 1.2);
+    const enemyWeight = ai.profile === 'raider' ? 0.9 : ai.aggression > 0.72 ? 0.65 : 0.35;
+    let best = null, bestScore = -1e9;
+    const baseA = this.rng() * Math.PI * 2;
+    const CAND = 12;
+    for (let k = 0; k < CAND; k++) {
+      const a = baseA + (k / CAND) * Math.PI * 2;
+      const dirX = Math.cos(a), dirY = Math.sin(a);
+      const perpX = -dirY, perpY = dirX;
+      // Distance from the bot to the edge of its own land along this direction.
+      let bd = 0;
+      for (let s = 0; s <= 380; s += 20) {
+        const px = b.x + dirX * s, py = b.y + dirY * s;
+        if (this._ownerAt(px, py) !== b.idx) { bd = s; break; }
+        bd = s;
+      }
+      if (bd >= 380) bd = 80;
+      const D = (bd + depthMax * energyScale) * (0.82 + this.rng() * 0.3);
+      const W = widthMax * energyScale * (0.82 + this.rng() * 0.3);
+      const side = k % 2 === 0 ? 1 : -1;
+      const P1 = { x: b.x + dirX * D, y: b.y + dirY * D };
+      const P2 = { x: P1.x + perpX * W * side, y: P1.y + perpY * W * side };
+      if (hypot(P1.x, P1.y) > R - 18 || hypot(P2.x, P2.y) > R - 18) continue;
+      if (Math.abs(P1.x) > HALF - 26 || Math.abs(P1.y) > HALF - 26 || Math.abs(P2.x) > HALF - 26 || Math.abs(P2.y) > HALF - 26) continue;
+      let neutral = 0, own = 0, enemy = 0, outside = 0;
+      const S = 4;
+      for (let u = 0; u <= S; u++) {
+        for (let v = 0; v <= S - u; v++) {
+          const w = S - u - v;
+          const px = (b.x * w + P1.x * u + P2.x * v) / S;
+          const py = (b.y * w + P1.y * u + P2.y * v) / S;
+          if (hypot(px, py) > R - 12) { outside++; continue; }
+          const ow = this._ownerAt(px, py);
+          if (ow === b.idx) own++;
+          else if (ow > 0) enemy++;
+          else neutral++;
+        }
+      }
+      const gain = neutral + enemy * enemyWeight;
+      if (gain < 2.5) continue;
+      let score = gain - own * 0.55 - outside * 4 + (D + W * 0.4) * 0.012;
+      if (enemy > neutral && b.energy < 35) score -= 4;
+      // Mild preference for loops nearer the middle (land on the rim gets eroded).
+      score -= (hypot(b.x, b.y) + hypot(P1.x, P1.y) + hypot(P2.x, P2.y)) / (R * 14);
+      // Cautious bots keep their loop a little away from roaming rivals.
+      const wary = (3.2 - ai.aggression * 2.4) * (0.5 + ai.prediction * 0.5);
+      if (wary > 0.2) {
+        for (const e of this.players) {
+          if (!e.alive || e === b) continue;
+          if (Math.abs(e.x - b.x) > 520 && Math.abs(e.y - b.y) > 520) continue;
+          const d1 = hypot(e.x - P1.x, e.y - P1.y), d2 = hypot(e.x - P2.x, e.y - P2.y);
+          const de = Math.min(d1, d2);
+          if (de < 120) score -= (1 - de / 120) * wary * (e.trail.length > 0 ? 1 : 0.55);
+        }
+      }
+      if (score > bestScore) { bestScore = score; best = { P1, P2, D, W, gain }; }
+    }
+    if (!best) return null;
+    const maxTrailT = 4.4 + ai.edgeCare * 1.7 + (ai.reach > 175 ? 0.9 : 0);
+    const budget = Math.min(1650, (560 + ai.edgeCare * 560) * energyScale + best.D * 0.45 + best.W * 0.28);
+    return { wps: [best.P1, best.P2], budget, maxTrailT };
   }
 
   _botThink(b, R) {
     const ai = b.bot;
-    const d = this.diff;
-    const distC = hypot(b.x, b.y);
-    const shielded = (o) => o.shield > 0 || o.aegis > 0;
-    const enemies = this.players.filter((o) => o.alive && o !== b);
-    let threat = null;
-    let threatD = 1e9;
-    let dangerDash = false;
-    for (const e of enemies) {
-      const dx = b.x - e.x, dy = b.y - e.y;
-      const dd = hypot(dx, dy) || 1;
-      const dashReach = e.dashTime > 0 ? 320 : 210;
-      if (dd < dashReach * ai.edgeCare) {
-        // A dashing enemy heading towards us is the most urgent threat.
-        if (e.dashTime > 0) {
-          const dot = (e.dashDx * -dx + e.dashDy * -dy) / dd;
-          if (dot > 0.35 && dd < 300) { dangerDash = true; if (!threat || dd < threatD) { threat = e; threatD = dd; } }
-        }
-        if (dd < threatD) { threat = e; threatD = dd; }
+    const onLand = this._ownerAt(b.x, b.y) === b.idx;
+
+    // 1. Meteor dodge target.
+    ai.dodge = null;
+    for (const m of this.meteors) {
+      if (m.hit) continue;
+      const dd = hypot(m.x - b.x, m.y - b.y);
+      if (dd < m.r + 48 && m.timer < 2.5) {
+        const ux = dd > 1 ? (b.x - m.x) / dd : 1, uy = dd > 1 ? (b.y - m.y) / dd : 0;
+        ai.dodge = { x: b.x + ux * 230, y: b.y + uy * 230 };
+        break;
       }
     }
+
+    // 2. Shield planning.
     ai.wantShield = false;
     ai.shieldReason = null;
-
-    // Shield decisions: block incoming dash, avoid a meteor, or protect low energy.
-    if (dangerDash && b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= this._shieldCost() && this.rng() < ai.shieldSkill) {
-      ai.wantShield = true; ai.shieldReason = 'dash';
-    }
-    for (const m of this.meteors) {
-      if (m.hit) continue;
-      const dm = hypot(m.x - b.x, m.y - b.y);
-      if (dm < m.r + 30 && m.timer < 1.25 && b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= this._shieldCost() + 6 && this.rng() < ai.shieldSkill * 0.95) {
-        ai.wantShield = true; ai.shieldReason = 'meteor';
+    const cost = this._shieldCost();
+    if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost + 2) {
+      let reason = null;
+      if (ai.dodge && this.rng() < ai.shieldSkill * 0.92) reason = 'meteor';
+      if (!reason && b.trail.length > 2) {
+        let near = 1e9;
+        for (const e of this.players) {
+          if (!e.alive || e === b) continue;
+          if (e.x < b.trailMinX - 72 || e.x > b.trailMaxX + 72 || e.y < b.trailMinY - 72 || e.y > b.trailMaxY + 72) continue;
+          const dt = this._distToTrail(e.x, e.y, b.trail);
+          if (dt < near) near = dt;
+        }
+        if (near < 78 && this.rng() < ai.shieldSkill) reason = 'trail';
       }
-    }
-    if (threat && threat.energy > b.energy * 1.15 && threatD < 150 && b.energy < 26 && b.shieldCd <= 0 && b.shield <= 0 && b.energy >= this._shieldCost() && this.rng() < ai.shieldSkill) {
-      ai.wantShield = true; ai.shieldReason = 'low';
-    }
-    // Skilled bots sometimes pre-shield while hunting a dangerous target in range.
-    if (!ai.wantShield && threat && ai.lastThreatId === threat.id && threatD < 165 && threat.energy > b.energy * 0.8 && b.shield <= 0 && b.shieldCd <= 0 && b.energy >= this._shieldCost() + 22 && this.rng() < (ai.shieldSkill - 0.45) * 0.6) {
-      ai.wantShield = true; ai.shieldReason = 'duel';
-    }
-    ai.lastThreatId = threat ? threat.id : null;
-
-    // Safety first: arena edge and meteor zones.
-    if (distC > R - 62 * ai.edgeCare) {
-      const ux = -b.x / (distC || 1), uy = -b.y / (distC || 1);
-      const urgent = distC > R - 22;
-      ai.intent = { type: 'safe', x: ux * 200 + b.x, y: uy * 200 + b.y, enemyId: null };
-      if (urgent && b.shieldCd <= 0 && b.shield <= 0 && b.energy >= this._shieldCost() + 14 && b.energy > 30 && this.rng() < ai.shieldSkill * 0.55) ai.wantShield = true;
-      return;
-    }
-    for (const m of this.meteors) {
-      if (m.hit) continue;
-      const dx = b.x - m.x, dy = b.y - m.y;
-      const dd = hypot(dx, dy);
-      if (dd < m.r + b.radius + 16 && m.timer < 2.4) {
-        const ux = dd > 1 ? dx / dd : 1, uy = dd > 1 ? dy / dd : 0;
-        ai.intent = { type: 'safe', x: b.x + ux * 250, y: b.y + uy * 250, enemyId: null };
-        return;
+      if (!reason && b.trail.length > 0 && !onLand) {
+        const ow = this._ownerAt(b.x, b.y);
+        if (ow > 0 && ow !== b.idx && this.rng() < ai.shieldSkill * 0.55) reason = 'raid';
+      }
+      if (reason && b.energy >= cost + (reason === 'trail' ? 0 : 8)) {
+        ai.wantShield = true; ai.shieldReason = reason;
       }
     }
 
-    const lowEnergy = b.energy < (ai.profile === 'survivor' ? 44 : 34);
-    let bestOrb = null, bestOrbScore = -1e9;
-    const magnetic = b.magnet > 0;
-    for (const o of this.orbs) {
-      const dd = hypot(o.x - b.x, o.y - b.y);
-      if (dd > 700 + b.magnet * 20) continue;
-      let score = -dd;
-      if (o.type === ORB_TYPES.gold) score += 150 + (this.event && this.event.type === 'goldRush' ? 120 : 0);
-      if (o.temp) score += 70;
-      if (lowEnergy) score += dd * -0.08;
-      // Avoid orbs deep inside the zone where a stronger enemy is camping.
-      if (threat && threat.energy > b.energy * 1.15 && dd < threatD + 160) score -= 90;
-      if (magnetic) score += 40;
-      if (score > bestOrbScore) { bestOrbScore = score; bestOrb = o; }
-    }
-
-    let bestPower = null, bestPowerD = 1e9;
-    for (const pw of this.powerups) {
-      const dd = hypot(pw.x - b.x, pw.y - b.y);
-      let gain = 520;
-      if (pw.type === 'surge' && b.energy > 160) gain = 140;
-      if (pw.type === 'aegis' && b.shieldCd < 1) gain = 380;
-      if (dd - gain < bestPowerD) { bestPowerD = dd - gain; bestPower = pw; }
-    }
-    if (bestPower && bestPowerD < (threat ? 110 : 260) && !lowEnergy) {
-      ai.intent = { type: 'power', powerId: bestPower.id, x: bestPower.x, y: bestPower.y, enemyId: null };
-      return;
-    }
-
-    // Pick a fight only when it makes sense. Bots hold their fire for the
-    // opening seconds so nobody loses a flag to spawn luck before they can react.
-    let target = null, targetScore = -1e9;
-    const wantFight = this.time >= BOT_GRACE && b.energy > (lowEnergy ? 999 : 30) && !(ai.profile === 'forager' && b.energy < 70);
-    if (wantFight) {
-      for (const e of enemies) {
-        const dd = hypot(e.x - b.x, e.y - b.y) || 1;
-        if (dd > 560) continue;
-        // Predicted closing distance
-        const relSpeed = hypot(b.vx - e.vx, b.vy - e.vy);
-        let score = (b.energy - e.energy) * 1.25 + (e.energy * 0.35) - dd * 0.82;
-        if (shielded(e)) score -= 130 + e.shield * 25;
-        if (e.overdrive > 0) score -= 70;
-        if (e.dashTime > 0) score -= 60;
-        if (dd < 230 && b.dashCd <= 0.05) score += 95;
-        const ed = hypot(e.x, e.y);
-        if (ed > R - 80) score += 80; // cornered prey
-        if (e.energy < 20) score += 140;
-        score *= ai.aggression;
-        if (dd > 460) score -= 90;
-        score -= relSpeed * 0.02;
-        if (score > targetScore) { targetScore = score; target = e; }
+    // 3. No trail: pick a plan. While an expansion is already on its way, keep it.
+    if (b.trail.length === 0) {
+      if (ai.planActive && ai.mode === 'expand') return;
+      if (ai.planActive && ai.mode === 'cut') {
+        const e = this.players.find((p) => p.id === ai.cutId);
+        if (e && e.alive && e.trail.length >= 2 && !(e.shield > 0 || e.aegis > 0) && ai.cutT < 2.2 && !ai.dodge) return;
+        ai.planActive = false; ai.mode = 'land'; ai.wps = null;
       }
-    }
+      if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
+      if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; return; }
 
-    const threshold = 58 + (1 - ai.aggression) * 80;
-    if (target && targetScore > threshold) {
-      // Circle at a comfortable distance, then strike when dash is ready.
-      const dx = target.x - b.x, dy = target.y - b.y;
-      const dd = hypot(dx, dy) || 1;
-      const ux = dx / dd, uy = dy / dd;
-      const wantRange = target.dashCd > 0.2 ? 82 : 118;
-      let tx, ty;
-      if (dd > wantRange + 26) {
-        tx = target.x - ux * wantRange * 0.5 + -uy * ai.orbitSide * 24;
-        ty = target.y - uy * wantRange * 0.5 + ux * ai.orbitSide * 24;
+      // Hunt a rival's exposed trail?
+      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.25 + ai.aggression * 0.5) {
+        let target = null, bestS = 1e9;
+        for (const e of this.players) {
+          if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 40 || e.shield > 0 || e.aegis > 0) continue;
+          const dd = hypot(e.x - b.x, e.y - b.y);
+          if (dd > 230 + ai.aggression * 120) continue;
+          const nt = this._nearestOnTrail(b.x, b.y, e.trail);
+          if (nt.d > 300) continue;
+          const score = dd * 0.6 + nt.d * 0.5 - Math.min(110, e.trailLen * 0.1) - (e.cells > b.cells ? 35 : 0) - (ai.profile === 'raider' ? 45 : 0);
+          if (score < bestS) { bestS = score; target = e; }
+        }
+        if (target) {
+          ai.mode = 'cut'; ai.cutId = target.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
+          ai.nextHuntT = this.time + 2.6 + this.rng() * 2.6;
+          return;
+        }
+        ai.nextHuntT = this.time + 0.5;
+      }
+
+      const plan = this._botPlanLoop(b, R);
+      if (plan) {
+        ai.mode = 'expand'; ai.wps = plan.wps; ai.wp = 0; ai.planActive = true;
+        ai.trailBudget = plan.budget; ai.maxTrailT = plan.maxTrailT;
       } else {
-        tx = target.x - uy * ai.orbitSide * 70 - ux * wantRange * 0.55;
-        ty = target.y + ux * ai.orbitSide * 70 - uy * wantRange * 0.55;
+        ai.mode = 'rest'; ai.planActive = false;
       }
-      ai.intent = { type: 'enemy', enemyId: target.id, x: tx, y: ty };
-      return;
     }
-
-    // Low or threatened -> run to a safer, orb-rich area.
-    if (threat && (lowEnergy || threat.energy > b.energy * 1.25) && threatD < 200) {
-      const awayX = (b.x - threat.x) / (threatD || 1);
-      const awayY = (b.y - threat.y) / (threatD || 1);
-      const cx = -b.x, cy = -b.y;
-      const cxD = hypot(cx, cy) || 1;
-      const mix = 0.72;
-      ai.intent = { type: 'retreat', x: b.x + awayX * 260 + (cx / cxD) * 140 * mix, y: b.y + awayY * 260 + (cy / cxD) * 140 * mix, enemyId: null };
-      return;
-    }
-
-    if (bestOrb) {
-      // If we can reach it with a snap dash, skilled bots occasionally do it.
-      ai.intent = { type: 'orb', orbId: bestOrb.id, x: bestOrb.x, y: bestOrb.y, enemyId: null };
-      return;
-    }
-
-    // Roam toward the center, where fresh orbs and action live.
-    if (ai.roamT <= 0 || hypot(ai.roamX - b.x, ai.roamY - b.y) < 60) {
-      ai.roamT = 1.5 + this.rng() * 1.5;
-      const pt = this._orbPoint(R * 0.55);
-      ai.roamX = pt.x; ai.roamY = pt.y;
-    }
-    ai.intent = { type: 'roam', x: ai.roamX, y: ai.roamY, enemyId: null };
   }
 
   _botControl(b, dt, R) {
     if (!b.bot) b.bot = this._createBotAI();
     const ai = b.bot;
-    ai.thinkT -= dt;
-    ai.roamT -= dt;
-    ai.strafeT -= dt;
     const inp = b.input;
     inp.x = 0; inp.y = 0; inp.dash = false; inp.shield = false;
+    ai.thinkT -= dt;
     if (ai.thinkT <= 0) {
-      ai.thinkT = Math.max(0.04, ai.reaction * (0.72 + this.rng() * 0.62));
+      ai.thinkT = Math.max(0.08, ai.reaction * (0.82 + this.rng() * 0.46));
       this._botThink(b, R);
-      if (ai.thinkT < 0.1) ai.thinkT = 0.1; // human-like reaction floor
-    }
-    const intent = ai.intent;
-    let tx = intent.x, ty = intent.y;
-    if (intent.type === 'enemy') {
-      const e = this.players.find((p) => p.id === intent.enemyId);
-      if (!e || !e.alive) {
-        ai.thinkT = 0; return;
-      }
-      tx = intent.x; ty = intent.y;
-    } else if (intent.type === 'orb') {
-      const o = this.orbs.find((q) => q.id === intent.orbId);
-      if (o) { tx = o.x; ty = o.y; } else ai.thinkT = 0;
-    } else if (intent.type === 'power') {
-      const pw = this.powerups.find((q) => q.id === intent.powerId);
-      if (pw) { tx = pw.x; ty = pw.y; } else ai.thinkT = 0;
-    }
-    let dx = tx - b.x, dy = ty - b.y;
-    const dl = hypot(dx, dy);
-    if (dl > 0.5) { dx /= dl; dy /= dl; } else { dx = 0; dy = 0; }
-
-    // Soft edge avoidance every frame.
-    const distC = hypot(b.x, b.y);
-    const edge = R - 26;
-    if (distC > edge - 55) {
-      const w = clamp((distC - (edge - 55)) / 55, 0, 1) * 1.8;
-      const inwardX = -b.x / (distC || 1), inwardY = -b.y / (distC || 1);
-      dx += inwardX * w; dy += inwardY * w;
-    }
-    const l = hypot(dx, dy);
-    if (l > 0) { inp.x = dx / l; inp.y = dy / l; } else { inp.x = 0; inp.y = 0; }
-
-    // Shield pulse
-    if (ai.wantShield) {
-      ai.wantShield = false;
-      if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= this._shieldCost()) {
-        inp.shield = true;
-      }
+      if (ai.thinkT < 0.09) ai.thinkT = 0.09;
     }
 
-    // Dash logic against players.
-    if (intent.type === 'enemy' && this.time >= BOT_GRACE) {
-      const e = this.players.find((p) => p.id === intent.enemyId);
-      if (e && e.alive) {
-        const lead = ai.prediction * 0.34;
-        const px = e.x + e.vx * lead, py = e.y + e.vy * lead;
-        const ex = px - b.x, ey = py - b.y;
-        const ed = hypot(ex, ey) || 1;
-        const reach = 104 + b.radius + e.radius * 0.5 + ai.dashSkill * 52;
-        const canPay = b.energy >= this._dashCost() + 9 || e.energy < 14;
-        const enemyOpen = !(e.shield > 0 || e.aegis > 0);
-        const favorable = e.energy <= b.energy * 1.08 || b.overdrive > 0 || e.energy < 16 || e.energy < b.energy * 1.35 && ai.aggression > 0.8;
-        if (b.dashCd <= 0 && b.dashTime <= 0 && canPay && enemyOpen && favorable && ed < reach) {
-          // Require a minimum success roll scaled by dashSkill; failed rolls wait and try again next think.
-          if (this.rng() < 0.35 + ai.dashSkill * 0.65) {
-            const aim = clamp((reach - ed) / 90, 0, 1);
-            const ax = ex / ed, ay = ey / ed;
-            inp.x = ax; inp.y = ay; inp.dash = true;
-            ai.afterDashT = 0.36;
-            ai.thinkT = Math.min(ai.thinkT, Math.max(0.08, ai.reaction * 0.6));
-            return;
+    const trailOn = b.trail.length > 0;
+    if (trailOn) ai.wasTrail = true;
+    else if (ai.wasTrail) {
+      // The loop closed or the trail was recalled: reset and plan again next think.
+      ai.wasTrail = false; ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.home = null;
+    }
+
+    // Emergency shield / sprint home between thinks when an enemy closes in on our trail.
+    const cost = this._shieldCost();
+    ai.emgT -= dt;
+    if (ai.emgT <= 0) {
+      ai.emgT = 0.1;
+      if (trailOn && b.shield <= 0 && b.aegis <= 0 && !ai.wantShield) {
+        let danger = false;
+        for (const e of this.players) {
+          if (!e.alive || e === b) continue;
+          if (e.x < b.trailMinX - 66 || e.x > b.trailMaxX + 66 || e.y < b.trailMinY - 66 || e.y > b.trailMaxY + 66) continue;
+          if (this._distToTrail(e.x, e.y, b.trail) < 48 + ai.prediction * 34) { danger = true; break; }
+        }
+        if (danger) {
+          const canShield = b.shieldCd <= 0 && b.energy >= cost;
+          if (canShield && this.rng() < ai.shieldSkill) ai.wantShield = true;
+          else if (b.shieldCd > 0.35 || b.energy < cost) {
+            // No shield available in time: abort the loop and sprint home.
+            if (ai.mode !== 'home' && ai.mode !== 'rest') {
+              ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+            }
           }
         }
       }
-    } else if (intent.type === 'orb' || intent.type === 'roam' || intent.type === 'power') {
-      // Fast rotations: use a dash to a far target only when it is safe and energy is healthy.
-      ai.dashDelay -= dt;
-      if (ai.dashDelay <= 0 && b.dashCd <= 0 && b.dashTime <= 0 && b.energy > 62 && dl > 330 && dl < 560 && ai.dashSkill > 0.5) {
-        const hasEnemyNear = this.players.some((o) => o.alive && o !== b && hypot(o.x - b.x, o.y - b.y) < 230);
-        if (!hasEnemyNear && this.rng() < 0.45) {
-          inp.x = dx; inp.y = dy; inp.dash = true;
-          ai.dashDelay = 1.2 + this.rng() * 1.8;
+    }
+    if (ai.wantShield) {
+      ai.wantShield = false;
+      if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost) inp.shield = true;
+    }
+
+    // Choose the steering goal.
+    let gx = b.x, gy = b.y, hasGoal = false;
+    if (ai.dodge) { gx = ai.dodge.x; gy = ai.dodge.y; hasGoal = true; }
+    else if (ai.mode === 'cut') {
+      ai.cutT += dt;
+      const e = this.players.find((p) => p.id === ai.cutId);
+      if (!e || !e.alive || e.trail.length < 2 || e.shield > 0 || e.aegis > 0 || ai.cutT > 2.2) {
+        ai.mode = trailOn ? 'home' : 'land';
+        ai.planActive = false;
+      } else {
+        const nt = this._nearestOnTrail(b.x, b.y, e.trail);
+        // Lead the cut slightly towards where the enemy is heading.
+        gx = nt.x + e.vx * ai.prediction * 0.12; gy = nt.y + e.vy * ai.prediction * 0.12;
+        hasGoal = true;
+      }
+    }
+    if (!ai.dodge && ai.mode !== 'cut') {
+      if (trailOn) {
+        if (b.energy < 13 || b.trailLen > ai.trailBudget || b.trailT > ai.maxTrailT) ai.mode = 'home';
+      }
+      if (ai.mode === 'expand') {
+        if (ai.wps && ai.wp < ai.wps.length) {
+          const w = ai.wps[ai.wp];
+          if (hypot(w.x - b.x, w.y - b.y) < 22) {
+            ai.wp++;
+            if (ai.wp >= ai.wps.length) ai.mode = 'home';
+          }
+          if (ai.mode === 'expand') { gx = w.x; gy = w.y; hasGoal = true; }
+        } else ai.mode = 'home';
+      }
+      if (!hasGoal && (ai.mode === 'home' || ai.mode === 'land')) {
+        ai.mode = 'home';
+        ai.homeT -= dt;
+        if (ai.homeT <= 0 || !ai.home) { ai.homeT = 0.14; ai.home = this._nearestOwnCell(b, b.x, b.y); }
+        if (ai.home && ai.home.found) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
+        else { gx = 0; gy = 0; hasGoal = true; }
+      } else if (!hasGoal && ai.mode === 'rest') {
+        ai.homeT -= dt;
+        if (ai.homeT <= 0 || !ai.home) { ai.homeT = 0.3; ai.home = this._nearestOwnCell(b, b.x, b.y); }
+        if (ai.home && ai.home.found && ai.home.d > 2) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
+        else {
+          const a = this.time * 0.55 + b.idx * 1.7;
+          gx = b.x + Math.cos(a) * 45; gy = b.y + Math.sin(a) * 45; hasGoal = true;
         }
       }
+    }
+
+    let dx = gx - b.x, dy = gy - b.y;
+    const dl = hypot(dx, dy);
+    if (dl > 0.5) { dx /= dl; dy /= dl; } else { dx = 0; dy = 0; }
+    const distC = hypot(b.x, b.y);
+    const edge = R - 24;
+    if (distC > edge - 60) {
+      const w = clamp((distC - (edge - 60)) / 60, 0, 1) * 2.2;
+      dx += (-b.x / (distC || 1)) * w; dy += (-b.y / (distC || 1)) * w;
+    }
+    const l = hypot(dx, dy);
+    if (hasGoal && l > 0.001) { inp.x = dx / l; inp.y = dy / l; }
+
+    // Dash: close in on a trail, sprint home, or dodge a meteor.
+    ai.dashTryT -= dt;
+    if (b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
+      const dcost = this._dashCost();
+      let wantDash = false;
+      if (ai.mode === 'cut' && dl > 42 && dl < 200 && b.energy >= dcost + 8 && this.rng() < 0.3 + ai.dashSkill * 0.55) wantDash = true;
+      else if (trailOn && ai.mode === 'home' && dl > 110 && b.energy >= dcost + 20 && this.rng() < ai.dashSkill * 0.5) wantDash = true;
+      else if (ai.dodge && b.energy >= dcost + 12 && this.rng() < 0.35 + ai.dashSkill * 0.4) wantDash = true;
+      if (wantDash) { inp.dash = true; ai.dashTryT = 0.35; }
+      else ai.dashTryT = 0.14;
     }
   }
 
@@ -559,7 +759,6 @@ export class Sim {
     if (shield) p.input.shield = true;
   }
 
-  /* Compatibility helper used by tests: treat a human as bot-controlled. */
   setAutoPilot(id, on) {
     const p = this.players.find((q) => q.id === String(id));
     if (p) p.autoPilot = !!on;
@@ -578,16 +777,20 @@ export class Sim {
 
   getPlayer(id) { return this.players.find((p) => p.id === String(id)); }
 
+  _cmpAlive(a, b) {
+    return (b.cells - a.cells) || (b.energy - a.energy) || (a.idx - b.idx);
+  }
+
   getLeaderboard() {
     return this.players.slice().sort((a, b) => {
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
-      if (a.alive) return b.energy - a.energy;
-      return a.place - b.place;
+      if (a.alive) return this._cmpAlive(a, b);
+      return (a.place || 999) - (b.place || 999);
     });
   }
 
   getRankings() {
-    const alive = this.players.filter((p) => p.alive).sort((a, b) => b.energy - a.energy);
+    const alive = this.players.filter((p) => p.alive).sort((a, b) => this._cmpAlive(a, b));
     const dead = this.players.filter((p) => !p.alive).sort((a, b) => (a.place || 999) - (b.place || 999));
     return [...alive, ...dead].map((p, i) => ({ ...p, rank: i + 1 }));
   }
@@ -601,7 +804,7 @@ export class Sim {
     this.time += dt;
     const R = this.radius;
 
-    // Timers and input-driven abilities.
+    // Timers.
     for (const p of this.players) {
       if (!p.alive) continue;
       p.aliveTime += dt;
@@ -615,12 +818,14 @@ export class Sim {
       p.aegis = Math.max(0, p.aegis - dt);
       p.magnet = Math.max(0, p.magnet - dt);
       p.hitFlash = Math.max(0, p.hitFlash - dt);
+      p.recallT = Math.max(0, p.recallT - dt);
+      p._cutBlockCd = Math.max(0, p._cutBlockCd - dt);
     }
 
-    // Event lifecycle (handled before movement so telegraphs appear in time).
+    // Events (telegraphs, meteors, craters) run before movement.
     this._updateEvent(dt);
 
-    // Bots decide; humans use the inputs supplied by the controller.
+    // Steering, input abilities and movement.
     for (const p of this.players) {
       if (!p.alive) continue;
       if (p.isBot || p.autoPilot) this._botControl(p, dt, R);
@@ -636,7 +841,7 @@ export class Sim {
       }
       if (inp.dash) {
         inp.dash = false;
-        const cost = p.overdrive > 0 ? this._dashCost() * 0.55 : this._dashCost();
+        const cost = p.overdrive > 0 ? this._dashCost() * 0.5 : this._dashCost();
         if (p.dashCd <= 0 && p.dashTime <= 0 && p.energy >= cost) {
           let dx = inp.x, dy = inp.y;
           if (hypot(dx, dy) < 0.2) {
@@ -646,10 +851,9 @@ export class Sim {
           const m = hypot(dx, dy) || 1;
           dx /= m; dy /= m;
           p.energy -= cost;
-          p.dashCd = p.overdrive > 0 ? this._dashCd() * 0.52 : this._dashCd();
+          p.dashCd = p.overdrive > 0 ? this._dashCd() * 0.55 : this._dashCd();
           p.dashTime = TUNING.DASH_TIME;
           p.dashDx = dx; p.dashDy = dy;
-          p.dashHits = [];
           p.vx += dx * TUNING.DASH_IMPULSE;
           p.vy += dy * TUNING.DASH_IMPULSE;
           p.dashes++;
@@ -657,27 +861,22 @@ export class Sim {
           this.emit({ type: 'dash', id: p.id, x: p.x, y: p.y, dx, dy });
         }
       }
-
-      // Steering: fast, responsive, slightly slower for giant flags.
-      const sizeT = clamp((p.radius - 34) / 26, 0, 1);
-      const maxSpeed = 300 * (1 - 0.14 * sizeT) * (p.overdrive > 0 ? 1.12 : 1);
-      const dashFactor = p.dashTime > 0 ? 0.25 : 1;
-      const ax = inp.x * maxSpeed;
-      const ay = inp.y * maxSpeed;
-      p.vx += (ax - p.vx) * Math.min(1, 7.2 * dt * dashFactor);
-      p.vy += (ay - p.vy) * Math.min(1, 7.2 * dt * dashFactor);
-      if (p.dashTime > 0) {
-        const drag = Math.exp(-3.3 * dt);
-        p.vx *= drag; p.vy *= drag;
-      }
+      const maxSpeed = TUNING.SPEED * (p.overdrive > 0 ? 1.16 : 1);
+      const k = Math.min(1, TUNING.STEER * dt * (p.dashTime > 0 ? 0.35 : 1));
+      p.vx += (inp.x * maxSpeed - p.vx) * k;
+      p.vy += (inp.y * maxSpeed - p.vy) * k;
+      if (p.dashTime > 0) { const drag = Math.exp(-3.4 * dt); p.vx *= drag; p.vy *= drag; }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      if (hypot(p.vx, p.vy) > 45) p.angle = Math.atan2(p.vy, p.vx);
-      p.radius = radiusForEnergy(p.energy);
+      const LIM = HALF - 16;
+      if (p.x < -LIM) { p.x = -LIM; p.vx = 0; } else if (p.x > LIM) { p.x = LIM; p.vx = 0; }
+      if (p.y < -LIM) { p.y = -LIM; p.vy = 0; } else if (p.y > LIM) { p.y = LIM; p.vy = 0; }
+      if (hypot(p.vx, p.vy) > 26) p.angle = Math.atan2(p.vy, p.vx);
+      p.radius = TUNING.PLAYER_R;
     }
 
-    // Orbs: magnet pull, temp expiry, spatial hash collision.
-    this._updateOrbsAndPickups(dt, R);
+    this._updateTrails(dt, R);
+    this._checkCuts();
 
     // Power-up expiry.
     for (let i = this.powerups.length - 1; i >= 0; i--) {
@@ -685,37 +884,219 @@ export class Sim {
       if (this.powerups[i].ttl <= 0) this.powerups.splice(i, 1);
     }
 
-    // Collisions between flags.
-    this._resolveCollisions(R);
+    this._updateOrbsAndPickups(dt, R);
+    this._resolveCollisions();
 
-    // Arena drain for players outside the circle.
+    // Storm drain outside the ring.
     for (const p of this.players) {
       if (!p.alive) continue;
       const d = hypot(p.x, p.y);
       if (d > R) {
         const over = d - R;
-        const base = TUNING.OUT_DRAIN + (1 - clamp(this.time / this.shrinkTime, 0, 1)) * 11 + Math.min(12, over * 0.035);
-        let drain = base;
-        if (p.shield > 0 || p.aegis > 0) drain *= 0.35;
+        const base = TUNING.OUT_DRAIN + (1 - clamp(this.time / this.shrinkTime, 0, 1)) * 10 + Math.min(14, over * 0.04);
+        const drain = (p.shield > 0 || p.aegis > 0) ? base * 0.4 : base;
         this._damage(p, drain * dt, null, 'zone');
+        if (p.trail.length > 0 && p.energy <= 0) this._recall(p, null, 'energy');
       }
-      if (!p.alive) continue;
-      if (p.energy <= 0) this._eliminate(p, null, 'drained');
     }
 
-    // Alive count & win condition.
+    // The storm eats land on the rim.
+    this._erodeT += dt;
+    if (this._erodeT >= 0.2) {
+      this._erodeT = 0;
+      this._erodeStorm(R);
+    }
+
+    // Alive count and round end.
     const alive = this.players.filter((p) => p.alive);
     this.aliveCount = alive.length;
     const human = this.players.find((p) => p.isHuman);
     if (this.humans.length > 0 && this.endOnHumanDeath && human && !human.alive) {
-      this._endRound('eliminated', alive.length ? alive.slice().sort((a, b) => b.energy - a.energy)[0].id : null);
+      const top = alive.slice().sort((a, b) => this._cmpAlive(a, b))[0];
+      this._endRound('eliminated', top ? top.id : null);
     } else if (alive.length <= 1) {
       this._endRound('last-flag', alive[0] ? alive[0].id : null);
     } else if (this.time >= TUNING.END_TIME) {
-      const top = alive.slice().sort((a, b) => b.energy - a.energy)[0];
+      const top = alive.slice().sort((a, b) => this._cmpAlive(a, b))[0];
       this._endRound('time', top ? top.id : null);
     }
   }
+
+  /* ------------------------------------------------------------------ trails */
+
+  _clearTrail(p) {
+    p.trail.length = 0; p.trailLen = 0; p.trailT = 0;
+  }
+
+  _updateTrails(dt, R) {
+    for (const p of this.players) {
+      if (!p.alive) continue;
+      const own = this._ownerAt(p.x, p.y) === p.idx;
+      if (p.trail.length === 0) {
+        if (own) { p._idleX = p.x; p._idleY = p.y; continue; }
+        // Only start drawing once the flag actually steps away from where it stood,
+        // so waiting near your border after a recall never drains energy in place.
+        if (p.recallT <= 0 && p.energy > 0.5 && hypot(p.x - p._idleX, p.y - p._idleY) >= 7) {
+          p.trail.push({ x: p.x, y: p.y });
+          p.trailLen = 0; p.trailT = 0;
+          p.trailMinX = p.trailMaxX = p.x; p.trailMinY = p.trailMaxY = p.y;
+        }
+        continue;
+      }
+      if (own) { this._claim(p); continue; }
+      p.trailT += dt;
+      const drain = TUNING.CELL_DRAIN * dt;
+      p.energy = Math.max(0, p.energy - drain);
+      p.energyLost += drain;
+      if (p.energy <= 0) { this._recall(p, null, 'energy'); continue; }
+      const last = p.trail[p.trail.length - 1];
+      const dx = p.x - last.x, dy = p.y - last.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= TUNING.TRAIL_STEP * TUNING.TRAIL_STEP) {
+        p.trail.push({ x: p.x, y: p.y });
+        p.trailLen += Math.sqrt(d2);
+        if (p.x < p.trailMinX) p.trailMinX = p.x; else if (p.x > p.trailMaxX) p.trailMaxX = p.x;
+        if (p.y < p.trailMinY) p.trailMinY = p.y; else if (p.y > p.trailMaxY) p.trailMaxY = p.y;
+      }
+    }
+    // Recover energy while standing on your own land (not while drawing).
+    for (const p of this.players) {
+      if (!p.alive || p.trail.length > 0) continue;
+      if (p.energy >= TUNING.MAX_ENERGY) continue;
+      if (this._ownerAt(p.x, p.y) !== p.idx) continue;
+      p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + TUNING.HOME_REGEN * dt);
+      if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
+    }
+  }
+
+  _markTrailCell(i) {
+    if (i >= 0 && i < NN) this._blocked[i] = 1;
+  }
+
+  _claim(p) {
+    const trail = p.trail;
+    if (p.trailLen < TUNING.CLAIM_MIN_LEN || trail.length < 2) { this._clearTrail(p); return; }
+    const blocked = this._blocked, seen = this._seen, q = this._queue;
+    const o = this.owner;
+    blocked.fill(0);
+    for (let i = 0; i < NN; i++) if (o[i] === p.idx) blocked[i] = 1;
+    // Rasterise our trail onto the grid.
+    let prev = trail[0];
+    this._markTrailCell(this._clampCell(prev.x, prev.y));
+    for (let i = 1; i < trail.length; i++) {
+      const cur = trail[i];
+      const dx = cur.x - prev.x, dy = cur.y - prev.y;
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (CELL * 0.4)));
+      for (let s = 1; s <= steps; s++) {
+        this._markTrailCell(this._clampCell(prev.x + dx * s / steps, prev.y + dy * s / steps));
+      }
+      prev = cur;
+    }
+    // Flood-fill the "outside" from the arena rim and grid border.
+    seen.fill(0);
+    let head = 0, tail = 0;
+    const R = this.radius;
+    for (let i = 0; i < NN; i++) {
+      const gx = i % N, gy = (i / N) | 0;
+      if (blocked[i] || seen[i]) continue;
+      if (gx === 0 || gy === 0 || gx === N - 1 || gy === N - 1 || CELL_DIST[i] > R + CELL * 0.5) {
+        seen[i] = 1; q[tail++] = i;
+      }
+    }
+    while (head < tail) {
+      const i = q[head++];
+      const gx = i % N, gy = (i / N) | 0;
+      if (gx > 0) { const j = i - 1; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
+      if (gx < N - 1) { const j = i + 1; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
+      if (gy > 0) { const j = i - N; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
+      if (gy < N - 1) { const j = i + N; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
+    }
+    // Everything unseen & inside the ring is enclosed by our loop.
+    const gained = [];
+    const lostBy = new Map();
+    for (let i = 0; i < NN; i++) {
+      if (seen[i] || blocked[i]) continue;
+      if (CELL_DIST[i] > R - 2) continue;
+      if (o[i] === p.idx) continue;
+      gained.push(i);
+      const prevOwner = o[i];
+      if (prevOwner > 0) lostBy.set(prevOwner, (lostBy.get(prevOwner) || 0) + 1);
+    }
+    const cells = gained.length;
+    if (cells === 0) { this._clearTrail(p); return; }
+    let stolen = 0;
+    for (const i of gained) {
+      const prevOwner = o[i];
+      if (prevOwner > 0) { this.counts[prevOwner]--; stolen++; }
+      o[i] = p.idx;
+      this.counts[p.idx]++;
+    }
+    p.cells = this.counts[p.idx];
+    p.cellsClaimed += cells;
+    p.cellsStolen += stolen;
+    if (p.cells > p.maxCells) p.maxCells = p.cells;
+    for (const vIdx of lostBy.keys()) {
+      const v = this.players[vIdx - 1];
+      if (v) v.cells = this.counts[vIdx];
+    }
+    const gain = Math.min(TUNING.CLAIM_ENERGY_CAP, cells * TUNING.CLAIM_ENERGY_PER_CELL * (p.overdrive > 0 ? 1.2 : 1));
+    p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + gain);
+    if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
+    const ns = Math.min(40, cells);
+    let cx = 0, cy = 0;
+    for (let i = 0; i < ns; i++) { cx += CELL_X[gained[i]]; cy += CELL_Y[gained[i]]; }
+    this.emit({ type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns });
+    this._clearTrail(p);
+    for (const vIdx of lostBy.keys()) {
+      const v = this.players[vIdx - 1];
+      if (v && v.alive && this.counts[vIdx] <= 0) this._eliminate(v, p, 'annexed');
+    }
+  }
+
+  _recall(p, by, cause = 'cut') {
+    if (!p.alive || p.trail.length === 0) return;
+    const sx = p.trail[0].x, sy = p.trail[0].y;
+    this._clearTrail(p);
+    p.timesCut++;
+    if (by && by.alive) by.cuts++;
+    let pen = 0;
+    if (cause === 'cut') {
+      pen = p.energy * TUNING.CUT_PENALTY;
+      p.energy -= pen;
+    }
+    p.energyLost += pen;
+    p.hitFlash = 0.4;
+    const LIM = HALF - 16;
+    p.x = clamp(sx, -LIM, LIM); p.y = clamp(sy, -LIM, LIM);
+    p.vx = 0; p.vy = 0; p.recallT = TUNING.RECALL_LOCK;
+    p._idleX = p.x; p._idleY = p.y;
+    this.emit({ type: 'cut', id: p.id, by: by ? by.id : null, x: p.x, y: p.y, cause, energy: Math.round(pen) });
+  }
+
+  _checkCuts() {
+    const alive = this.players.filter((p) => p.alive);
+    for (const e of alive) {
+      if (!e.alive) continue;
+      for (const p of alive) {
+        if (p === e || !p.alive || p.trail.length === 0) continue;
+        if (e.x < p.trailMinX - TUNING.CUT_DIST || e.x > p.trailMaxX + TUNING.CUT_DIST) continue;
+        if (e.y < p.trailMinY - TUNING.CUT_DIST || e.y > p.trailMaxY + TUNING.CUT_DIST) continue;
+        const d = this._distToTrail(e.x, e.y, p.trail);
+        if (d > TUNING.CUT_DIST) continue;
+        if (p.shield > 0 || p.aegis > 0) {
+          if (p._cutBlockCd <= 0) {
+            p._cutBlockCd = 0.8;
+            p.shieldBlocks++;
+            this.emit({ type: 'block', id: p.id, by: e.id, x: e.x, y: e.y });
+          }
+          continue;
+        }
+        this._recall(p, e, 'cut');
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ events */
 
   _updateEvent(dt) {
     const R = this.radius;
@@ -727,7 +1108,7 @@ export class Sim {
         if (o.life <= 0) this.orbs.splice(i, 1);
       }
     }
-    // Meteors tick even during event.
+    // Meteors.
     for (const m of this.meteors) {
       if (!m.hit) {
         m.timer -= dt;
@@ -737,7 +1118,7 @@ export class Sim {
           for (const p of this.players) {
             if (!p.alive) continue;
             const dd = hypot(p.x - m.x, p.y - m.y);
-            if (dd < r + p.radius * 0.4) {
+            if (dd < r + TUNING.PLAYER_R * 0.4) {
               if (p.shield > 0 || p.aegis > 0) {
                 p.shieldBlocks++;
                 this.emit({ type: 'meteorBlock', id: p.id, x: m.x, y: m.y });
@@ -748,17 +1129,18 @@ export class Sim {
                 p.vx += ux * 260; p.vy += uy * 260;
                 this._damage(p, dmg, null, 'meteor');
                 this.emit({ type: 'meteorHit', id: p.id, x: p.x, y: p.y, amount: Math.round(dmg) });
-                if (p.energy <= 0) this._eliminate(p, null, 'meteor');
+                if (p.alive && p.trail.length > 0 && p.energy <= 0) this._recall(p, null, 'energy');
               }
             }
           }
+          // The impact punches a neutral crater through any land.
+          this._blast(m.x, m.y, r * TUNING.METEOR_CRATER, null, 'meteor');
           this.emit({ type: 'meteor', x: m.x, y: m.y, r });
         }
       } else {
         m.impactT += dt;
       }
     }
-    // Remove expired meteor visuals.
     for (let i = this.meteors.length - 1; i >= 0; i--) {
       if (this.meteors[i].hit && this.meteors[i].impactT > 0.6) this.meteors.splice(i, 1);
     }
@@ -774,7 +1156,7 @@ export class Sim {
         ev.phase = 'active'; ev.t = 0;
         this.emit({ type: 'eventStart', event: ev.type });
         if (ev.type === 'goldRush') {
-          const n = 30 + Math.floor(this.rng() * 10);
+          const n = 28 + Math.floor(this.rng() * 10);
           for (let i = 0; i < n; i++) {
             const o = this._spawnOrb(this.radius * 0.86, true, true);
             o.life = ev.dur;
@@ -787,16 +1169,12 @@ export class Sim {
       return;
     }
     if (ev.type === 'collapse') {
-      // Shrink the arena steadily while the collapse is active.
-      if (this.radiusAt(this.time) > 115) {
-        this.extraShrink = Math.min(this.startRadius * 0.82, this.extraShrink + 7.4 * dt);
-        this._shrinkDirty = true;
+      if (this.radiusAt(this.time) > 118) {
+        this.extraShrink = Math.min(this.startRadius * 0.8, this.extraShrink + 7.4 * dt);
       }
     }
     if (ev.t >= ev.dur) {
-      if (ev.type === 'goldRush') {
-        this.orbs = this.orbs.filter((o) => !o.temp);
-      }
+      if (ev.type === 'goldRush') this.orbs = this.orbs.filter((o) => !o.temp);
       this.emit({ type: 'eventEnd', event: ev.type });
       this.event = null;
       this.meteors = [];
@@ -821,7 +1199,6 @@ export class Sim {
       for (let i = 0; i < base; i++) {
         let x, y;
         if (i < Math.min(2, alive.length) && this.rng() < 0.72) {
-          // Aim near a random player, with spread so it is always dodgeable.
           const tgt = alive[Math.floor(this.rng() * alive.length)];
           const a = this.rng() * Math.PI * 2, rr = 30 + this.rng() * 95;
           x = tgt.x + Math.cos(a) * rr; y = tgt.y + Math.sin(a) * rr;
@@ -844,8 +1221,7 @@ export class Sim {
     const R = this.radius;
     const keys = type ? [type] : POWERUP_KEYS;
     const t = keys[Math.floor(this.rng() * keys.length)];
-    const pt = this._orbPoint(Math.max(80, R * 0.74));
-    // Avoid dropping directly on a player.
+    const pt = this._orbPoint(Math.max(80, R * 0.72));
     if (this.players.some((p) => p.alive && hypot(p.x - pt.x, p.y - pt.y) < 140)) {
       pt.x = -pt.x * 0.7; pt.y = -pt.y * 0.7;
     }
@@ -853,26 +1229,24 @@ export class Sim {
   }
 
   _updateOrbsAndPickups(dt, R) {
-    // Periodic spawning.
-    // Keep density stable around the current safe area. As the arena closes in,
-    // the total number of orbs falls with its area so every mote matters.
-    const alive = this.aliveCount;
     const areaFrac = clamp(R / this.startRadius, 0.05, 1);
-    const wantOrbs = Math.max(20, Math.round((250 + (this.players.length - 2) * 2) * Math.pow(areaFrac, 1.3) * (this.twist.density || 1)));
-    const missing = wantOrbs - this.orbs.length;
+    const wantOrbs = Math.max(22, Math.round(TUNING.ORB_COUNT * Math.pow(areaFrac, 1.25) * (this.twist.density || 1)));
+    const regular = this.orbs.reduce((n, o) => n + (o.temp ? 0 : 1), 0);
+    const missing = wantOrbs - regular;
     if (missing > 0) {
       const n = Math.min(2, Math.ceil(missing * dt * 1.4));
       for (let i = 0; i < n; i++) this._spawnOrb(Math.min(R * 0.92, this.startRadius * 0.92), false, false);
     } else if (missing < -6) {
-      // Trim excess orbs gradually from the edge most of all.
       let remove = Math.min(3, Math.ceil(-missing * dt * 1.4));
       while (remove-- > 0 && this.orbs.length > 0) {
-        let idx = Math.floor(this.rng() * this.orbs.length);
+        let idx = -1, far = -1;
         for (let k = 0; k < 8; k++) {
           const j = Math.floor(this.rng() * this.orbs.length);
-          if (hypot(this.orbs[j].x, this.orbs[j].y) > hypot(this.orbs[idx].x, this.orbs[idx].y)) idx = j;
+          if (this.orbs[j].temp) continue;
+          const d = CELL_DIST[this._clampCell(this.orbs[j].x, this.orbs[j].y)];
+          if (d > far) { far = d; idx = j; }
         }
-        if (this.orbs[idx].temp) break;
+        if (idx < 0) break;
         this.orbs.splice(idx, 1);
       }
     }
@@ -883,66 +1257,55 @@ export class Sim {
       this.nextPowerAt = this.time + powerEvery * (this.event && this.event.type === 'resupply' ? 0.6 : 1);
     }
 
-    // Build spatial hash (cells 96px) for cheap player-orb queries.
-    const CELL = 96;
-    const grid = new Map();
-    for (const o of this.orbs) {
-      const k = Math.floor(o.x / CELL) + ':' + Math.floor(o.y / CELL);
-      let arr = grid.get(k);
-      if (!arr) { arr = []; grid.set(k, arr); }
-      arr.push(o);
-    }
-    const deadOrbs = new Set();
-    for (const p of this.players) {
-      if (!p.alive) continue;
-      // Magnet effect: pull nearby orbs in.
-      const magnetR = p.magnet > 0 ? 165 : 0;
-      const cx = Math.floor(p.x / CELL), cy = Math.floor(p.y / CELL);
-      const span = magnetR > 0 ? 2 : 1;
-      for (let gx = cx - span; gx <= cx + span; gx++) {
-        for (let gy = cy - span; gy <= cy + span; gy++) {
-          const arr = grid.get(gx + ':' + gy);
-          if (!arr) continue;
-          for (const o of arr) {
-            if (deadOrbs.has(o.id)) continue;
-            const dx = p.x - o.x, dy = p.y - o.y;
-            const dd = hypot(dx, dy);
-            if (magnetR > 0 && dd < magnetR && dd > p.radius) {
-              const pull = (1 - dd / magnetR) * 300 * dt;
-              o.x += (dx / dd) * pull; o.y += (dy / dd) * pull;
-            }
-            const reach = p.radius + 8;
-            if (dd < reach) {
-              if (p.energy >= TUNING.MAX_ENERGY - 0.5) continue;
-              deadOrbs.add(o.id);
-              const before = p.energy;
-              p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + o.value);
-              if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
-              p.orbsCollected++;
-              p.comboT = TUNING.COMBO_WINDOW;
-              p.combo = Math.min(9, p.combo + 1);
-              this.emit({ type: o.type === ORB_TYPES.normal ? 'orb' : 'gold', id: p.id, x: o.x, y: o.y, amount: Math.round(p.energy - before), combo: p.combo });
-            }
-          }
+    // Orbs: magnet pull and pickups.
+    const collected = new Set();
+    const players = this.players.filter((p) => p.alive);
+    for (const p of players) {
+      const magnetR = p.magnet > 0 ? 175 : 0;
+      if (magnetR > 0) {
+        for (const o of this.orbs) {
+          if (collected.has(o.id)) continue;
+          const dx = p.x - o.x, dy = p.y - o.y;
+          const dd = hypot(dx, dy);
+          if (dd > magnetR || dd < 1) continue;
+          const cwo = this.owner[this._clampCell(o.x, o.y)];
+          if (cwo > 0 && cwo !== p.idx) continue; // don't steal orbs from inside walled land
+          const pull = (1 - dd / magnetR) * 330 * dt;
+          const nx = o.x + (dx / dd) * pull, ny = o.y + (dy / dd) * pull;
+          if (CELL_DIST[this._clampCell(nx, ny)] <= R) { o.x = nx; o.y = ny; }
         }
       }
     }
-    // Remove collected orbs in one pass and respawn to keep density stable.
-    if (deadOrbs.size) {
-      let respawn = 0;
-      for (const o of this.orbs) {
-        if (deadOrbs.has(o.id)) { if (!o.temp) respawn++; }
+    for (const o of this.orbs) {
+      if (collected.has(o.id)) continue;
+      for (const p of players) {
+        if (!p.alive) continue;
+        if (p.energy >= TUNING.MAX_ENERGY - 0.5) continue;
+        const reach = TUNING.PLAYER_R + 11 + (p.magnet > 0 ? 6 : 0);
+        if (Math.abs(p.x - o.x) > reach || Math.abs(p.y - o.y) > reach) continue;
+        if (hypot(p.x - o.x, p.y - o.y) > reach) continue;
+        collected.add(o.id);
+        const before = p.energy;
+        p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + o.value);
+        if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
+        p.orbsCollected++;
+        p.comboT = TUNING.COMBO_WINDOW;
+        p.combo = Math.min(9, p.combo + 1);
+        this.emit({ type: o.type === ORB_TYPES.normal ? 'orb' : 'gold', id: p.id, x: o.x, y: o.y, amount: Math.round(p.energy - before), combo: p.combo });
       }
-      this.orbs = this.orbs.filter((o) => !deadOrbs.has(o.id));
+    }
+    if (collected.size) {
+      const respawn = this.orbs.reduce((n, o) => n + (collected.has(o.id) && !o.temp ? 1 : 0), 0);
+      this.orbs = this.orbs.filter((o) => !collected.has(o.id));
       for (let i = 0; i < respawn; i++) this._spawnOrb(Math.min(R * 0.9, this.startRadius * 0.9), false, false);
     }
 
     // Power-up pickups.
     for (let i = this.powerups.length - 1; i >= 0; i--) {
       const pw = this.powerups[i];
-      for (const p of this.players) {
+      for (const p of players) {
         if (!p.alive) continue;
-        if (hypot(p.x - pw.x, p.y - pw.y) < p.radius + 18) {
+        if (hypot(p.x - pw.x, p.y - pw.y) < TUNING.PLAYER_R + 18) {
           this._applyPowerup(p, pw);
           this.powerups.splice(i, 1);
           break;
@@ -957,92 +1320,74 @@ export class Sim {
     else if (pw.type === 'aegis') { p.aegis = conf.duration; p.shield = Math.max(p.shield, conf.duration); }
     else if (pw.type === 'magnet') p.magnet = conf.duration;
     else if (pw.type === 'surge') {
-      const gain = Math.min(34, TUNING.MAX_ENERGY - p.energy);
+      const gain = Math.min(36, TUNING.MAX_ENERGY - p.energy);
       p.energy += gain;
       if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
     }
     this.emit({ type: 'power', id: p.id, power: pw.type, x: pw.x, y: pw.y });
   }
 
-  _resolveCollisions(R) {
+  _resolveCollisions() {
     const alive = this.players.filter((p) => p.alive);
+    const minD = TUNING.PLAYER_R * 2 + 2;
     for (let i = 0; i < alive.length; i++) {
       const a = alive[i];
       for (let j = i + 1; j < alive.length; j++) {
-        if (!a.alive) break;
         const b = alive[j];
-        if (!b.alive) continue;
         let dx = b.x - a.x, dy = b.y - a.y;
-        let d = hypot(dx, dy);
-        const minD = a.radius + b.radius + 4;
-        if (d >= minD) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minD * minD) continue;
+        let d = Math.sqrt(d2);
         if (d < 0.01) { dx = 1; dy = 0; d = 1; }
         const nx = dx / d, ny = dy / d;
-        const overlap = minD - d;
-        // Push both out proportionally; edge cases with giant flags remain stable.
-        a.x -= nx * overlap * 0.5; a.y -= ny * overlap * 0.5;
-        b.x += nx * overlap * 0.5; b.y += ny * overlap * 0.5;
-        // Damping bounce only when moving toward each other.
-        const rvx = b.vx - a.vx, rvy = b.vy - a.vy;
-        const vn = rvx * nx + rvy * ny;
-        if (vn < 0) {
-          const imp = -vn * 0.72;
-          a.vx -= nx * imp; a.vy -= ny * imp;
-          b.vx += nx * imp; b.vy += ny * imp;
-        }
-        const aDash = a.dashTime > 0, bDash = b.dashTime > 0;
-        if (!aDash && !bDash) continue;
-
-        // Clash: both dashing -> bounce, no steal.
-        if (aDash && bDash) {
-          if (a.dashHits && a.dashHits.includes(b.id)) continue;
-          if (a.dashHits) a.dashHits.push(b.id);
-          if (b.dashHits) b.dashHits.push(a.id);
-          a.vx -= nx * 240; a.vy -= ny * 240;
-          b.vx += nx * 240; b.vy += ny * 240;
-          a.dashTime = Math.min(a.dashTime, 0.09); b.dashTime = Math.min(b.dashTime, 0.09);
-          this.emit({ type: 'clash', x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-          continue;
-        }
-        const attacker = aDash ? a : b;
-        const victim = aDash ? b : a;
-        const dirX = aDash ? nx : -nx, dirY = aDash ? ny : -ny; // attacker -> victim
-        if (!attacker.dashHits) attacker.dashHits = [];
-        if (attacker.dashHits.includes(victim.id)) continue;
-        attacker.dashHits.push(victim.id);
-
-        if (victim.shield > 0 || victim.aegis > 0) {
-          // Blocked: attacker bounces off, victim loses no energy.
-          victim.shieldBlocks++;
-          attacker.vx -= dirX * 340; attacker.vy -= dirY * 340;
-          victim.vx += dirX * 120; victim.vy += dirY * 120;
-          attacker.dashTime = Math.min(attacker.dashTime, 0.06);
-          victim.hitFlash = 0.18;
-          this.emit({ type: 'block', id: victim.id, by: attacker.id, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-          continue;
-        }
-        // Successful energy steal.
-        const mult = (this.twist.stealMult || 1) * (attacker.overdrive > 0 ? 1.5 : 1);
-        const raw = (10 + victim.energy * 0.2) * mult;
-        let amount = clamp(Math.round(raw), 8, Math.round(42 * (attacker.overdrive > 0 ? 1.35 : 1)));
-        amount = Math.min(amount, Math.max(0, Math.floor(victim.energy)));
-        if (amount <= 0) continue;
-        victim.energy -= amount;
-        attacker.energy = Math.min(TUNING.MAX_ENERGY, attacker.energy + amount);
-        if (attacker.energy > attacker.maxEnergy) attacker.maxEnergy = attacker.energy;
-        attacker.energyStolen += amount;
-        victim.energyLost += amount;
-        attacker.kills += 0;
-        attacker.dashHits = attacker.dashHits || [];
-        attacker.combo = Math.min(9, attacker.combo + 1);
-        attacker.comboT = TUNING.COMBO_WINDOW;
-        victim.hitFlash = 0.4;
-        victim.vx += dirX * 300; victim.vy += dirY * 300;
-        attacker.vx -= dirX * 120; attacker.vy -= dirY * 120;
-        attacker.dashTime = Math.min(attacker.dashTime, 0.12);
-        this.emit({ type: 'steal', id: attacker.id, victim: victim.id, amount, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-        if (victim.energy <= 0) this._eliminate(victim, attacker, 'steal');
+        const overlap = (minD - d) * 0.5;
+        a.x -= nx * overlap; a.y -= ny * overlap;
+        b.x += nx * overlap; b.y += ny * overlap;
+        // The dashing flag shoves the other one aside a little.
+        if (a.dashTime > 0 && b.dashTime <= 0) { b.vx += nx * 90; b.vy += ny * 90; }
+        else if (b.dashTime > 0 && a.dashTime <= 0) { a.vx -= nx * 90; a.vy -= ny * 90; }
       }
+    }
+  }
+
+  _erodeStorm(R) {
+    const o = this.owner;
+    const lost = new Map();
+    for (let i = 0; i < NN; i++) {
+      const ow = o[i];
+      if (ow > 0 && CELL_DIST[i] > R) {
+        o[i] = 0;
+        this.counts[ow]--;
+        lost.set(ow, (lost.get(ow) || 0) + 1);
+      }
+    }
+    if (!lost.size) return;
+    for (const vIdx of lost.keys()) {
+      const v = this.players[vIdx - 1];
+      if (!v) continue;
+      v.cells = this.counts[vIdx];
+      if (v.alive && v.cells <= 0) this._eliminate(v, null, 'storm');
+    }
+  }
+
+  _blast(x, y, r, attacker, cause = 'meteor') {
+    const o = this.owner;
+    const r2 = r * r;
+    const lost = new Map();
+    for (let i = 0; i < NN; i++) {
+      const ow = o[i];
+      if (ow <= 0) continue;
+      const dx = CELL_X[i] - x, dy = CELL_Y[i] - y;
+      if (dx * dx + dy * dy > r2) continue;
+      o[i] = 0;
+      this.counts[ow]--;
+      lost.set(ow, (lost.get(ow) || 0) + 1);
+    }
+    for (const vIdx of lost.keys()) {
+      const v = this.players[vIdx - 1];
+      if (!v) continue;
+      v.cells = this.counts[vIdx];
+      if (v.alive && v.cells <= 0) this._eliminate(v, attacker, cause);
     }
   }
 
@@ -1050,7 +1395,6 @@ export class Sim {
     if (!p.alive) return;
     p.energy = Math.max(0, p.energy - amount);
     p.energyLost += amount;
-    if (p.energy <= 0) this._eliminate(p, attacker, cause);
   }
 
   _eliminate(victim, attacker, cause) {
@@ -1060,8 +1404,14 @@ export class Sim {
     victim.energy = 0;
     victim.place = Math.max(1, aliveBefore);
     victim.eliminatedAt = this.time;
-    victim.dashTime = 0; victim.shield = 0;
-    if (attacker && attacker.alive) attacker.kills++;
+    victim.dashTime = 0; victim.shield = 0; victim.aegis = 0;
+    this._clearTrail(victim);
+    // Any land still registered to the victim becomes neutral.
+    const o = this.owner;
+    for (let i = 0; i < NN; i++) if (o[i] === victim.idx) o[i] = 0;
+    this.counts[victim.idx] = 0;
+    victim.cells = 0;
+    if (attacker && attacker.alive && attacker !== victim) attacker.kills++;
     this.emit({
       type: 'eliminate', id: victim.id, by: attacker ? attacker.id : null, cause,
       x: victim.x, y: victim.y, place: victim.place, country: victim.country, name: victim.name,
@@ -1074,15 +1424,17 @@ export class Sim {
     this.endReason = reason;
     this.endedAt = this.time;
     this.winnerId = winnerId;
-    // Assign remaining places by energy.
-    const alive = this.players.filter((p) => p.alive).sort((a, b) => b.energy - a.energy);
+    const alive = this.players.filter((p) => p.alive).sort((a, b) => this._cmpAlive(a, b));
     alive.forEach((p, i) => { p.place = i + 1; });
     this.emit({ type: 'end', reason, winnerId });
   }
 
   /* For tests: finish immediately. */
   finish(reason = 'time') {
-    const alive = this.players.filter((p) => p.alive).sort((a, b) => b.energy - a.energy);
-    this._endRound(reason, alive[0] ? alive[0].id : null);
+    const alive = this.players.filter((p) => p.alive).sort((a, b) => this._cmpAlive(a, b));
+    alive.forEach((p, i) => { p.place = i + 1; });
+    const dead = this.players.filter((p) => !p.alive).sort((a, b) => (a.place || 999) - (b.place || 999));
+    const winner = alive[0] || dead[0];
+    this._endRound(reason, winner ? winner.id : null);
   }
 }
