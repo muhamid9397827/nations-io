@@ -53,6 +53,29 @@ export function decodeOrb(a) {
   return { id: a[0], x: a[1], y: a[2], type: a[3], value: a[4], temp: !!a[5], life: a[6], phase: a[7] };
 }
 
+/* Full territory grid as compact run-length pairs [count, ownerCode, ...]. */
+export function encodeTerritoryRLE(owner) {
+  const out = [];
+  let cur = owner.length ? owner[0] : 0, cnt = 0;
+  for (let i = 0; i < owner.length; i++) {
+    const v = owner[i];
+    if (v === cur) cnt++;
+    else { out.push(cnt, cur); cur = v; cnt = 1; }
+  }
+  if (cnt) out.push(cnt, cur);
+  return out;
+}
+
+export function decodeTerritoryRLE(rle, out) {
+  let idx = 0;
+  for (let k = 0; k + 1 < rle.length && idx < out.length; k += 2) {
+    const cnt = rle[k], v = rle[k + 1];
+    const end = Math.min(out.length, idx + cnt);
+    for (; idx < end; idx++) out[idx] = v;
+  }
+  return idx;
+}
+
 export function normalizeCode(raw) {
   return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, MP.CODE_LEN);
 }

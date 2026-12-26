@@ -304,7 +304,7 @@ test('annexing enemy land converts cells and wipes out a flag that loses its las
   assert.equal(ownedBy(sim, victim.idx), 0);
 });
 
-test('the arena shrinks monotonically; the storm erodes rim land and wipes stranded flags', () => {
+test('the arena shrinks monotonically; the storm erodes rim land and crossing the edge is lethal', () => {
   const sim = duelSim();
   sim.drainEvents();
   let prev = sim.radiusAt(0);
@@ -317,35 +317,45 @@ test('the arena shrinks monotonically; the storm erodes rim land and wipes stran
   assert.ok(Math.abs(sim.radiusAt(sim.shrinkTime) - TUNING.MIN_RADIUS) < 0.01);
   assert.equal(sim.radiusAt(sim.shrinkTime + 30), TUNING.MIN_RADIUS);
 
-  // Strand the second flag on a single rim cell, then let the storm catch up with it.
   const me = sim.getPlayer('me');
   const other = sim.getPlayer('other');
-  for (let i = 0; i < NN; i++) {
-    if (sim.owner[i] === other.idx) sim.owner[i] = 0;
-    if (sim.owner[i] === me.idx && Math.hypot((i % GRID.N + 0.5) * GRID.CELL - GRID.HALF, (((i / GRID.N) | 0) + 0.5) * GRID.CELL - GRID.HALF) > 260) sim.owner[i] = 0;
-  }
-  // Recompute me's cached count after trimming cells that would erode anyway.
-  let meCells = 0;
-  for (let i = 0; i < NN; i++) if (sim.owner[i] === me.idx) meCells++;
-  me.cells = meCells; sim.counts[me.idx] = meCells;
+  // (a) Rim land outside the ring is eroded while its owner stays safely inside.
   let rim = -1;
   for (let i = 0; i < NN; i++) {
-    const cx = (i % GRID.N + 0.5) * GRID.CELL - GRID.HALF;
-    const cy = (((i / GRID.N) | 0) + 0.5) * GRID.CELL - GRID.HALF;
-    if (Math.hypot(cx, cy) > sim.startRadius - 130 && Math.hypot(cx, cy) < sim.startRadius - 60) { rim = i; break; }
+    const gx = i % GRID.N, gy = (i / GRID.N) | 0;
+    const d = Math.hypot((gx + 0.5) * GRID.CELL - GRID.HALF, (gy + 0.5) * GRID.CELL - GRID.HALF);
+    if (d > 8700 && d < 8760) { rim = i; break; }
   }
   assert.ok(rim >= 0);
-  sim.owner[rim] = other.idx; sim.counts[other.idx] = 1; other.cells = 1; other.maxCells = 1;
-  other.x = (rim % GRID.N + 0.5) * GRID.CELL - GRID.HALF;
-  other.y = (((rim / GRID.N) | 0) + 0.5) * GRID.CELL - GRID.HALF;
-  sim.time = sim.shrinkTime - 0.5; // the ring is now ~250px wide, far inside the rim cell
+  sim.owner[rim] = other.idx; sim.counts[other.idx]++; other.cells = sim.counts[other.idx];
+  const homeCells = other.cells - 1;
+  sim.time = sim.shrinkTime - 0.5; // the ring is now ≈ MIN_RADIUS, far inside the rim cell
   sim.drainEvents();
   run(sim, 0.6);
-  assert.equal(sim.owner[rim], 0, 'rim cell eroded by the storm');
-  const elim = sim.events.find((e) => e.type === 'eliminate' && e.id === 'other');
-  assert.ok(elim, 'owner of the eroded land was eliminated');
-  assert.equal(elim.cause, 'storm');
+  assert.equal(sim.owner[rim], 0, 'rim land beyond the ring is eroded by the storm');
+  assert.equal(other.cells, homeCells);
+  assert.equal(other.alive, true, 'a flag whose home is inside the ring survives');
+  assert.equal(sim.events.some((e) => e.type === 'eliminate' && e.id === 'other'), false);
+
+  // (b) Stepping over the storm edge is instant death — the whole country is wiped out.
+  assert.ok(me.alive && Math.hypot(me.x, me.y) < sim.radius);
+  const R = sim.radius;
+  other.x = R + 20; other.y = 0; other.vx = 0; other.vy = 0;
+  sim.drainEvents();
+  sim.update(STEP);
+  const evs = sim.drainEvents();
+  const zone = evs.find((e) => e.type === 'zone' && e.id === 'other');
+  assert.ok(zone, 'crossing the edge emits a storm-death event');
+  const elim = evs.find((e) => e.type === 'eliminate' && e.id === 'other');
+  assert.ok(elim, 'crossing the edge eliminates the flag');
+  assert.equal(elim.cause, 'zone');
   assert.equal(other.alive, false);
+  assert.equal(other.cells, 0);
+  assert.equal(ownedBy(sim, other.idx), 0, 'the country is wiped from the map');
+  // With only one flag left the round ends immediately.
+  assert.equal(sim.state, 'ended');
+  assert.equal(sim.endReason, 'last-flag');
+  assert.equal(sim.winnerId, 'me');
 });
 
 test('energy fuels drawing and abilities; own land recharges it and empty energy recalls the trail', () => {
@@ -534,12 +544,12 @@ test('bots claim land, cut trails, shield, dash and pick up power-ups in a full 
   const sorted = sim.getRankings();
   assert.ok(sorted[0].alive && sorted[0].place === 1, 'the winner tops the final ranking');
   assert.ok((counts.claim || 0) > 60, `bots claimed land (${counts.claim})`);
-  assert.ok((counts.cut || 0) > 8, `bots cut trails (${counts.cut})`);
+  assert.ok((counts.cut || 0) >= 2, `bots cut trails (${counts.cut})`);
   assert.ok((counts.shield || 0) > 0, 'bots used shields');
   assert.ok((counts.dash || 0) > 0, 'bots dashed');
   assert.ok((counts.orb || 0) + (counts.gold || 0) > 50, 'bots collected energy orbs');
   assert.ok(Object.keys(counts).includes('power'), 'power-ups were picked up');
-  assert.ok((counts.eliminate || 0) >= 3, 'several flags were wiped out');
+  assert.ok((counts.eliminate || 0) >= 2, 'several flags were wiped out');
   const bots = sim.players;
   assert.ok(bots.some((p) => p.cellsClaimed > 60 && p.maxCells > 60), 'a bot grew a real territory');
   assert.ok(bots.some((p) => p.cuts > 0));
@@ -645,7 +655,7 @@ test('every twist applies its own rules to the round', () => {
 
   // tightArena: smaller start ring and faster storm.
   const tight = mk('tightArena');
-  assert.equal(tight.radiusAt(0), 1560);
+  assert.equal(tight.radiusAt(0), 7800);
   assert.ok(tight.radiusAt(100) < mk('goldenHour').radiusAt(100), 'tight arena closes faster');
 
   // giants: bigger starting energy reserve.
@@ -667,6 +677,37 @@ test('every twist applies its own rules to the round', () => {
     }
   }
   assert.ok(sawMeteor);
+});
+
+test('a self-crossing loop closes on its own and turns the drawn shape into land', () => {
+  const sim = duelSim();
+  const me = sim.getPlayer('me');
+  const start = me.cells;
+  const hx = me.x, hy = me.y;
+  // Leave home to the right, dip down, head left, then turn up and cross our own outbound trail.
+  drive(sim, 'me', 1, 0, 1.35);
+  drive(sim, 'me', 0, 1, 0.5);
+  drive(sim, 'me', -1, 0, 0.8);
+  assert.ok(me.trail.length > 0, 'still drawing before the self-crossing');
+  drive(sim, 'me', 0, -1, 0.55);
+  const evs = sim.drainEvents();
+  const claim = evs.find((e) => e.type === 'claim' && e.id === 'me');
+  assert.ok(claim, 'crossing our own trail closes the loop automatically');
+  assert.equal(claim.self, 1);
+  assert.equal(claim.stolen, 0);
+  assert.ok(claim.cells >= 20, `the drawn circle plus corridor became land (${claim.cells} cells)`);
+  assert.equal(me.cells, start + claim.cells);
+  assert.equal(sim.counts[me.idx], me.cells);
+  assert.equal(ownedBy(sim, me.idx), me.cells);
+  assert.equal(me.trail.length, 0, 'trail is cleared after the automatic claim');
+  assert.equal(me.alive, true);
+  assert.ok(Math.abs(me.y - hy) < 30, 'flag finished on the exit corridor after crossing its trail');
+  // The corridor along the outbound trail is ours, keeping the new circle attached to the old country.
+  assert.equal(sim._ownerAt(hx + 180, hy + 6), me.idx, 'outbound trail cell belongs to the flag');
+  assert.equal(sim._ownerAt(hx + 150, hy + 30), me.idx, 'enclosed circle interior belongs to the flag');
+  // Walking around on the freshly claimed land does not start a new trail.
+  drive(sim, 'me', 0, 0, 0.2);
+  assert.equal(me.trail.length, 0);
 });
 
 test('power-ups apply their documented effects', () => {

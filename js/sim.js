@@ -25,8 +25,8 @@ export const BOT_NAMES = [
   'Idris', 'Sera', 'Adel', 'Lamar', 'Hadi', 'Jana', 'Qasim', 'Dalia', 'Amir', 'Farah', 'Sultan', 'Zina',
 ];
 
-/* Territory grid: 24px cells over a huge 3840×3840 world centred on (0, 0). */
-export const GRID = { N: 160, CELL: 24, HALF: 1920, SIZE: 3840 };
+/* Territory grid: 24px cells over a huge 19200×19200 world centred on (0, 0) — 5× wider than v3. */
+export const GRID = { N: 800, CELL: 24, HALF: 9600, SIZE: 19200 };
 
 export const TUNING = {
   MAX_ENERGY: 180,
@@ -52,16 +52,17 @@ export const TUNING = {
   CUT_PENALTY: 0.18,
   RECALL_LOCK: 0.5,
   HOME_HALF: 4, // starting plot: 8×8 cells
-  START_RADIUS: 1800,
-  MIN_RADIUS: 480,
+  HOME_SPREAD: 1700, // every flag starts in the central battle region; the rest is open frontier
+  START_RADIUS: 9000,
+  MIN_RADIUS: 2200,
+  EDGE_WARN: 300, // world px before the storm edge where the warning visuals begin
   SHRINK_TIME: 175,
   END_TIME: 190,
-  OUT_DRAIN: 9,
   METEOR_DAMAGE: 14,
   METEOR_CRATER: 0.7,
   ORB_VALUE: 4,
   GOLD_VALUE: 10,
-  ORB_COUNT: 320,
+  ORB_COUNT: 1600,
   COMBO_WINDOW: 3.2,
   BOT_GRACE: 2.4,
 };
@@ -80,7 +81,7 @@ export const TWISTS = {
   swiftBlades: { dashCost: 9, dashCd: 0.95, color: '#6ee7ff' },
   fortress: { shieldTime: 3.7, shieldCost: 15, color: '#a5b4fc' },
   goldenHour: { goldChance: 0.22, powerEvery: 0.6, color: '#ffd166' },
-  tightArena: { startRadius: 1560, shrinkTime: 150, color: '#ff8a8a' },
+  tightArena: { startRadius: 7800, shrinkTime: 150, color: '#ff8a8a' },
   giants: { startEnergy: 90, color: '#f0abfc' },
   meteorSeason: { eventEvery: 0.62, meteorCount: 2, color: '#ff9f43' },
 };
@@ -169,8 +170,10 @@ export class Sim {
     // Territory state: owner[i] = player.idx (1-based) or 0 for neutral.
     this.owner = new Int16Array(NN);
     this.counts = new Int32Array(this.humans.length + this.botCount + 1);
-    this._blocked = new Uint8Array(NN);
-    this._seen = new Uint8Array(NN);
+    // Claim stamps (no per-claim clearing of huge arrays) and a reusable BFS queue.
+    this._seenStamp = new Uint32Array(NN);
+    this._trailStamp = new Uint32Array(NN);
+    this._stamp = 0;
     this._queue = new Int32Array(NN);
     this._erodeT = 0;
     this.mapCells = 0;
@@ -178,6 +181,7 @@ export class Sim {
     this._createPlayers();
     this._placeHomes();
     for (let i = 0; i < NN; i++) if (CELL_DIST[i] <= this.startRadius) this.mapCells++;
+    this._refreshShares();
     this._seedOrbs();
     this._setupBots();
     this.aliveCount = this.players.filter((p) => p.alive).length;
@@ -192,6 +196,7 @@ export class Sim {
       shield: 0, shieldCd: 0, dashCd: 0, dashTime: 0, dashDx: 1, dashDy: 0,
       overdrive: 0, aegis: 0, magnet: 0, hitFlash: 0, place: 0,
       cells: 0, maxCells: 0, cellsClaimed: 0, cellsStolen: 0, cuts: 0, timesCut: 0, kills: 0,
+      share: 0, maxShare: 0,
       orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
@@ -245,8 +250,10 @@ export class Sim {
     if (!n) return;
     const placed = [];
     const half = TUNING.HOME_HALF;
-    const spacing = Math.min(330, Math.max(150, this.startRadius * 0.17));
-    const maxCenter = Math.max(60, this.startRadius * 0.86 - CELL * half);
+    // Every flag starts in the central battle region; the huge outer world is neutral frontier.
+    const homeSpread = Math.min(this.startRadius * 0.86, TUNING.HOME_SPREAD);
+    const spacing = Math.min(330, Math.max(150, homeSpread * 0.2));
+    const maxCenter = Math.max(60, homeSpread - CELL * half);
     const claimSquare = (p, gx0, gy0) => {
       let sx = 0, sy = 0, count = 0;
       for (let dy = 0; dy < half * 2; dy++) {
@@ -328,9 +335,15 @@ export class Sim {
     return c;
   }
 
+  /* Orbs, power-ups and events live in the active play band (near the flags), not the whole frontier. */
+  _orbSpread(R = this.radius) {
+    return Math.max(320, Math.min(R * 0.92, 3200));
+  }
+
   _seedOrbs() {
     const count = Math.round(TUNING.ORB_COUNT * (this.twist.density || 1));
-    for (let i = 0; i < count; i++) this._spawnOrb(this.startRadius * 0.92, false, false);
+    const spread = this._orbSpread(this.startRadius);
+    for (let i = 0; i < count; i++) this._spawnOrb(spread, false, false);
   }
 
   _orbPoint(maxR) {
@@ -498,7 +511,7 @@ export class Sim {
       const side = k % 2 === 0 ? 1 : -1;
       const P1 = { x: b.x + dirX * D, y: b.y + dirY * D };
       const P2 = { x: P1.x + perpX * W * side, y: P1.y + perpY * W * side };
-      if (hypot(P1.x, P1.y) > R - 18 || hypot(P2.x, P2.y) > R - 18) continue;
+      if (hypot(P1.x, P1.y) > R - 44 || hypot(P2.x, P2.y) > R - 44) continue;
       if (Math.abs(P1.x) > HALF - 26 || Math.abs(P1.y) > HALF - 26 || Math.abs(P2.x) > HALF - 26 || Math.abs(P2.y) > HALF - 26) continue;
       let neutral = 0, own = 0, enemy = 0, outside = 0;
       const S = 4;
@@ -507,7 +520,7 @@ export class Sim {
           const w = S - u - v;
           const px = (b.x * w + P1.x * u + P2.x * v) / S;
           const py = (b.y * w + P1.y * u + P2.y * v) / S;
-          if (hypot(px, py) > R - 12) { outside++; continue; }
+          if (hypot(px, py) > R - 26) { outside++; continue; }
           const ow = this._ownerAt(px, py);
           if (ow === b.idx) own++;
           else if (ow > 0) enemy++;
@@ -729,9 +742,10 @@ export class Sim {
     const dl = hypot(dx, dy);
     if (dl > 0.5) { dx /= dl; dy /= dl; } else { dx = 0; dy = 0; }
     const distC = hypot(b.x, b.y);
-    const edge = R - 24;
-    if (distC > edge - 60) {
-      const w = clamp((distC - (edge - 60)) / 60, 0, 1) * 2.2;
+    // Crossing the storm edge is lethal, so bots keep a generous safety buffer and steer inward early.
+    const edge = R - 160;
+    if (distC > edge) {
+      const w = clamp((distC - edge) / 110, 0, 1) * 3.4;
       dx += (-b.x / (distC || 1)) * w; dy += (-b.y / (distC || 1)) * w;
     }
     const l = hypot(dx, dy);
@@ -774,7 +788,17 @@ export class Sim {
 
   radiusAt(t = this.time) {
     const f = clamp(1 - t / this.shrinkTime, 0, 1);
-    return Math.max(200, TUNING.MIN_RADIUS + (this.startRadius - TUNING.MIN_RADIUS) * Math.pow(f, 1.15) - this.extraShrink);
+    return Math.max(TUNING.MIN_RADIUS * 0.7, TUNING.MIN_RADIUS + (this.startRadius - TUNING.MIN_RADIUS) * Math.pow(f, 1.15) - this.extraShrink);
+  }
+
+  /* Share of all claimed land held by each flag; maxShare remembers the best moment. */
+  _refreshShares() {
+    let total = 0;
+    for (const p of this.players) if (p.alive) total += this.counts[p.idx];
+    for (const p of this.players) {
+      p.share = p.alive && total > 0 ? this.counts[p.idx] / total : 0;
+      if (p.alive && p.share > p.maxShare) p.maxShare = p.share;
+    }
   }
 
   get radius() { return this.radiusAt(this.time); }
@@ -895,16 +919,13 @@ export class Sim {
     this._updateOrbsAndPickups(dt, R);
     this._resolveCollisions();
 
-    // Storm drain outside the ring.
+    // Storm edge: crossing the ring is lethal. No text needed — the renderer shows a graphical
+    // warning wall before the line, and stepping over it eliminates the flag.
     for (const p of this.players) {
       if (!p.alive) continue;
-      const d = hypot(p.x, p.y);
-      if (d > R) {
-        const over = d - R;
-        const base = TUNING.OUT_DRAIN + (1 - clamp(this.time / this.shrinkTime, 0, 1)) * 10 + Math.min(14, over * 0.04);
-        const drain = (p.shield > 0 || p.aegis > 0) ? base * 0.4 : base;
-        this._damage(p, drain * dt, null, 'zone');
-        if (p.trail.length > 0 && p.energy <= 0) this._recall(p, null, 'energy');
+      if (hypot(p.x, p.y) > R + 1) {
+        this.emit({ type: 'zone', id: p.id, x: p.x, y: p.y });
+        this._eliminate(p, null, 'zone');
       }
     }
 
@@ -966,6 +987,17 @@ export class Sim {
         if (p.x < p.trailMinX) p.trailMinX = p.x; else if (p.x > p.trailMaxX) p.trailMaxX = p.x;
         if (p.y < p.trailMinY) p.trailMinY = p.y; else if (p.y > p.trailMaxY) p.trailMaxY = p.y;
       }
+      // Self-closing loop: the head touches an older part of its own trail. The drawn circle
+      // (plus the trail leading to it) immediately becomes territory, shaped by the movement.
+      if (p.trail.length >= 30) {
+        const limit = p.trail.length - 12;
+        let hit = false;
+        for (let i = 0; i <= limit; i++) {
+          const tx = p.x - p.trail[i].x, ty = p.y - p.trail[i].y;
+          if (tx * tx + ty * ty <= 15 * 15) { hit = true; break; }
+        }
+        if (hit) { this._claim(p, true); continue; }
+      }
     }
     // Recover energy while standing on your own land (not while drawing).
     for (const p of this.players) {
@@ -977,58 +1009,79 @@ export class Sim {
     }
   }
 
-  _markTrailCell(i) {
-    if (i >= 0 && i < NN) this._blocked[i] = 1;
-  }
-
-  _claim(p) {
+  _claim(p, selfClose = false) {
     const trail = p.trail;
     if (p.trailLen < TUNING.CLAIM_MIN_LEN || trail.length < 2) { this._clearTrail(p); return; }
-    const blocked = this._blocked, seen = this._seen, q = this._queue;
-    const o = this.owner;
-    blocked.fill(0);
-    for (let i = 0; i < NN; i++) if (o[i] === p.idx) blocked[i] = 1;
+    const o = this.owner, my = p.idx, R = this.radius;
+    let stamp = ++this._stamp;
+    if (stamp >= 0xfffffffe) { this._seenStamp.fill(0); this._trailStamp.fill(0); this._stamp = 1; stamp = 1; }
+    const seen = this._seenStamp, tmark = this._trailStamp, q = this._queue;
+    // Only the loop's bounding box (plus a small margin) needs to be flooded — O(loop), not O(map).
+    const pad = 5;
+    const gx0 = clamp(Math.floor((p.trailMinX + HALF) / CELL) - pad, 0, N - 1);
+    const gx1 = clamp(Math.floor((p.trailMaxX + HALF) / CELL) + pad, 0, N - 1);
+    const gy0 = clamp(Math.floor((p.trailMinY + HALF) / CELL) - pad, 0, N - 1);
+    const gy1 = clamp(Math.floor((p.trailMaxY + HALF) / CELL) + pad, 0, N - 1);
     // Rasterise our trail onto the grid.
+    const trailCells = [];
+    const mark = (x, y) => {
+      const gx = Math.floor((x + HALF) / CELL), gy = Math.floor((y + HALF) / CELL);
+      if (gx < 0 || gy < 0 || gx >= N || gy >= N) return;
+      const i = gy * N + gx;
+      if (tmark[i] !== stamp) { tmark[i] = stamp; trailCells.push(i); }
+    };
     let prev = trail[0];
-    this._markTrailCell(this._clampCell(prev.x, prev.y));
+    mark(prev.x, prev.y);
     for (let i = 1; i < trail.length; i++) {
       const cur = trail[i];
       const dx = cur.x - prev.x, dy = cur.y - prev.y;
       const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (CELL * 0.4)));
-      for (let s = 1; s <= steps; s++) {
-        this._markTrailCell(this._clampCell(prev.x + dx * s / steps, prev.y + dy * s / steps));
-      }
+      for (let s = 1; s <= steps; s++) mark(prev.x + dx * s / steps, prev.y + dy * s / steps);
       prev = cur;
     }
-    // Flood-fill the "outside" from the arena rim and grid border.
-    seen.fill(0);
+    // Flood the "outside" from the bounding-box border and from beyond the storm ring.
     let head = 0, tail = 0;
-    const R = this.radius;
-    for (let i = 0; i < NN; i++) {
-      const gx = i % N, gy = (i / N) | 0;
-      if (blocked[i] || seen[i]) continue;
-      if (gx === 0 || gy === 0 || gx === N - 1 || gy === N - 1 || CELL_DIST[i] > R + CELL * 0.5) {
-        seen[i] = 1; q[tail++] = i;
+    const push = (i) => { if (seen[i] !== stamp && o[i] !== my && tmark[i] !== stamp) { seen[i] = stamp; q[tail++] = i; } };
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const row = gy * N;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const i = row + gx;
+        if (gx === gx0 || gx === gx1 || gy === gy0 || gy === gy1 || CELL_DIST[i] > R + CELL * 0.5) push(i);
       }
     }
     while (head < tail) {
       const i = q[head++];
       const gx = i % N, gy = (i / N) | 0;
-      if (gx > 0) { const j = i - 1; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
-      if (gx < N - 1) { const j = i + 1; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
-      if (gy > 0) { const j = i - N; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
-      if (gy < N - 1) { const j = i + N; if (!blocked[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
+      if (gx > gx0) push(i - 1);
+      if (gx < gx1) push(i + 1);
+      if (gy > gy0) push(i - N);
+      if (gy < gy1) push(i + N);
     }
     // Everything unseen & inside the ring is enclosed by our loop.
     const gained = [];
     const lostBy = new Map();
-    for (let i = 0; i < NN; i++) {
-      if (seen[i] || blocked[i]) continue;
-      if (CELL_DIST[i] > R - 2) continue;
-      if (o[i] === p.idx) continue;
-      gained.push(i);
-      const prevOwner = o[i];
-      if (prevOwner > 0) lostBy.set(prevOwner, (lostBy.get(prevOwner) || 0) + 1);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const row = gy * N;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const i = row + gx;
+        if (seen[i] === stamp || o[i] === my || tmark[i] === stamp) continue;
+        if (CELL_DIST[i] > R - 2) continue;
+        gained.push(i);
+        if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
+      }
+    }
+    if (selfClose) {
+      // Turn the trail itself into a 1-cell corridor so the new circle stays attached to the old country.
+      for (const i of trailCells) {
+        if (o[i] === my || CELL_DIST[i] > R - 2) continue;
+        gained.push(i);
+        if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
+      }
+      const hi = this._clampCell(p.x, p.y);
+      if (tmark[hi] !== stamp && o[hi] !== my && CELL_DIST[hi] <= R - 2) {
+        gained.push(hi);
+        if (o[hi] > 0) lostBy.set(o[hi], (lostBy.get(o[hi]) || 0) + 1);
+      }
     }
     const cells = gained.length;
     if (cells === 0) { this._clearTrail(p); return; }
@@ -1036,10 +1089,10 @@ export class Sim {
     for (const i of gained) {
       const prevOwner = o[i];
       if (prevOwner > 0) { this.counts[prevOwner]--; stolen++; }
-      o[i] = p.idx;
-      this.counts[p.idx]++;
+      o[i] = my;
+      this.counts[my]++;
     }
-    p.cells = this.counts[p.idx];
+    p.cells = this.counts[my];
     p.cellsClaimed += cells;
     p.cellsStolen += stolen;
     if (p.cells > p.maxCells) p.maxCells = p.cells;
@@ -1053,12 +1106,14 @@ export class Sim {
     const ns = Math.min(40, cells);
     let cx = 0, cy = 0;
     for (let i = 0; i < ns; i++) { cx += CELL_X[gained[i]]; cy += CELL_Y[gained[i]]; }
-    this.emit({ type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns });
+    this.emit({ type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns, self: selfClose ? 1 : 0 });
+    p._idleX = p.x; p._idleY = p.y;
     this._clearTrail(p);
     for (const vIdx of lostBy.keys()) {
       const v = this.players[vIdx - 1];
       if (v && v.alive && this.counts[vIdx] <= 0) this._eliminate(v, p, 'annexed');
     }
+    this._refreshShares();
   }
 
   _recall(p, by, cause = 'cut') {
@@ -1191,7 +1246,7 @@ export class Sim {
         if (ev.type === 'goldRush') {
           const n = 28 + Math.floor(this.rng() * 10);
           for (let i = 0; i < n; i++) {
-            const o = this._spawnOrb(this.radius * 0.86, true, true);
+            const o = this._spawnOrb(Math.min(this.radius * 0.86, 2600), true, true);
             o.life = ev.dur;
             o.value = Math.round(TUNING.GOLD_VALUE * (this.twist.orbMult || 1) * 1.15);
           }
@@ -1202,8 +1257,8 @@ export class Sim {
       return;
     }
     if (ev.type === 'collapse') {
-      if (this.radiusAt(this.time) > 430) {
-        this.extraShrink = Math.min(this.startRadius * 0.82, this.extraShrink + 16 * dt);
+      if (this.radiusAt(this.time) > 1700) {
+        this.extraShrink = Math.min(this.startRadius * 0.82, this.extraShrink + 45 * dt);
       }
     }
     if (ev.t >= ev.dur) {
@@ -1236,7 +1291,7 @@ export class Sim {
           const a = this.rng() * Math.PI * 2, rr = 30 + this.rng() * 95;
           x = tgt.x + Math.cos(a) * rr; y = tgt.y + Math.sin(a) * rr;
         } else {
-          const ang = this.rng() * Math.PI * 2, rr = Math.sqrt(this.rng()) * Math.max(60, R * 0.82);
+          const ang = this.rng() * Math.PI * 2, rr = Math.sqrt(this.rng()) * Math.max(60, Math.min(R * 0.82, 2400));
           x = Math.cos(ang) * rr; y = Math.sin(ang) * rr;
         }
         const timer = ev.warn + 0.35 + i * 0.3 + this.rng() * 0.5;
@@ -1254,7 +1309,7 @@ export class Sim {
     const R = this.radius;
     const keys = type ? [type] : POWERUP_KEYS;
     const t = keys[Math.floor(this.rng() * keys.length)];
-    const pt = this._orbPoint(Math.max(80, R * 0.72));
+    const pt = this._orbPoint(Math.max(160, Math.min(R * 0.72, 2200)));
     if (this.players.some((p) => p.alive && hypot(p.x - pt.x, p.y - pt.y) < 140)) {
       pt.x = -pt.x * 0.7; pt.y = -pt.y * 0.7;
     }
@@ -1262,13 +1317,14 @@ export class Sim {
   }
 
   _updateOrbsAndPickups(dt, R) {
-    const areaFrac = clamp(R / this.startRadius, 0.05, 1);
-    const wantOrbs = Math.max(22, Math.round(TUNING.ORB_COUNT * Math.pow(areaFrac, 1.25) * (this.twist.density || 1)));
+    const spread = this._orbSpread(R);
+    const areaFrac = clamp(spread / 3200, 0.05, 1);
+    const wantOrbs = Math.max(40, Math.round(TUNING.ORB_COUNT * Math.pow(areaFrac, 1.25) * (this.twist.density || 1)));
     const regular = this.orbs.reduce((n, o) => n + (o.temp ? 0 : 1), 0);
     const missing = wantOrbs - regular;
     if (missing > 0) {
-      const n = Math.min(2, Math.ceil(missing * dt * 1.4));
-      for (let i = 0; i < n; i++) this._spawnOrb(Math.min(R * 0.92, this.startRadius * 0.92), false, false);
+      const n = Math.min(3, Math.ceil(missing * dt * 1.4));
+      for (let i = 0; i < n; i++) this._spawnOrb(spread, false, false);
     } else if (missing < -6) {
       let remove = Math.min(3, Math.ceil(-missing * dt * 1.4));
       while (remove-- > 0 && this.orbs.length > 0) {
@@ -1330,7 +1386,7 @@ export class Sim {
     if (collected.size) {
       const respawn = this.orbs.reduce((n, o) => n + (collected.has(o.id) && !o.temp ? 1 : 0), 0);
       this.orbs = this.orbs.filter((o) => !collected.has(o.id));
-      for (let i = 0; i < respawn; i++) this._spawnOrb(Math.min(R * 0.9, this.startRadius * 0.9), false, false);
+      for (let i = 0; i < respawn; i++) this._spawnOrb(spread, false, false);
     }
 
     // Power-up pickups.
@@ -1399,7 +1455,11 @@ export class Sim {
       const v = this.players[vIdx - 1];
       if (!v) continue;
       v.cells = this.counts[vIdx];
-      if (v.alive && v.cells <= 0) this._eliminate(v, null, 'storm');
+    }
+    this._refreshShares();
+    for (const vIdx of lost.keys()) {
+      const v = this.players[vIdx - 1];
+      if (v && v.alive && v.cells <= 0) this._eliminate(v, null, 'storm');
     }
   }
 
@@ -1420,7 +1480,11 @@ export class Sim {
       const v = this.players[vIdx - 1];
       if (!v) continue;
       v.cells = this.counts[vIdx];
-      if (v.alive && v.cells <= 0) this._eliminate(v, attacker, cause);
+    }
+    this._refreshShares();
+    for (const vIdx of lost.keys()) {
+      const v = this.players[vIdx - 1];
+      if (v && v.alive && v.cells <= 0) this._eliminate(v, attacker, cause);
     }
   }
 
@@ -1445,6 +1509,8 @@ export class Sim {
     this.counts[victim.idx] = 0;
     victim.cells = 0;
     if (attacker && attacker.alive && attacker !== victim) attacker.kills++;
+    this._refreshShares();
+    victim.share = 0;
     this.emit({
       type: 'eliminate', id: victim.id, by: attacker ? attacker.id : null, cause,
       x: victim.x, y: victim.y, place: victim.place, country: victim.country, name: victim.name,

@@ -12,13 +12,13 @@ A browser `.io` territory game: play as a real national flag, start with a small
 
 ### الفكرة
 
-1. **أرضك هي هويتك:** تبدأ بقطعة أرض 8×8 خلايا مطبوعة بنمط علم دولتك الحقيقي (47 علمًا، بما فيها علم سوريا الأخضر بثلاث نجوم حمراء `flags/sy.svg`) داخل خريطة ضخمة 160×160 خلية (3840×3840 بكسل) لا ترى كلها من الشاشة، بل تستكشفها كخريطة عالم مفتوحة.
-2. **ارسم خطًا:** تتحرك بوتيرة هادئة تناسب اللاعب (195 بكسل/ثانية) وتنعطف بسلاسة. عندما تخرج من أرضك يظهر خلف علمك خط متوهج بلون مميز. الخروج يستهلك الطاقة ببطء، وطاقتك تتجدد تلقائيًا وأنت فوق أرضك.
-3. **أغلق الحلقة:** عُد إلى أرضك لتغلق الحلقة؛ كل خلية محاصرة داخل الحلقة تصبح لك وتُطبع بعلمك، وتحصل على طاقة إضافية. أغلق حلقة حول أرض عدو لتقتطعها وتضمّها إليك.
+1. **أرضك هي هويتك:** تبدأ بقطعة أرض 8×8 خلايا مطبوعة بنمط علم دولتك الحقيقي (47 علمًا، بما فيها علم سوريا الأخضر بثلاث نجوم حمراء `flags/sy.svg`). الخريطة ضخمة جدًا: شبكة **800×800 خلية** (19200×19200 بكسل، 640,000 خلية — خمسة أضعاف العرض السابق و25 ضعف المساحة). تبدأ جميع الأعلام في منطقة المعركة المركزية (نصف قطر ~1700 بكسل) بينما تمتد حولها قارة محايدة شاسعة للاستكشاف.
+2. **ارسم خطًا:** تتحرك بوتيرة هادئة تناسب اللاعب (195 بكسل/ثانية) وتنعطف بسلاسة، والكاميرا قريبة من علمك. عندما تخرج من أرضك يظهر خلف علمك خط متوهج بلون مميز. الخروج يستهلك الطاقة ببطء، وطاقتك تتجدد تلقائيًا وأنت فوق أرضك.
+3. **أغلق الحلقة — أو اجعل دائرتك تغلق نفسها:** عُد إلى أرضك لتغلق الحلقة، **أو ارسم دائرة يعبر طرفها خطك السابق** فتنغلق تلقائيًا! كل خلية محاصرة تصبح لك وتُطبع بعلمك، ويتحول الخط نفسه إلى ممر أرضي يربط الدائرة الجديدة ببلدك القديم. أغلق حلقة حول أرض عدو لتقتطعها وتضمّها إليك.
 4. **اقطع خطوط الخصوم:** لمس خط خصم وهو يرسم يقطع خطه فورًا: **يسقط علمه وتُمحى دولته بالكامل من الخريطة** (تعود أرضه محايدة)، ويُحسب لك إسقاط وتكسب 14 طاقة. الدرع هو حصنك الوحيد من ذلك. وإذا نفدت طاقتك أثناء الرسم تعود إلى قاعدتك دون أن تُقصى.
 5. **ادرع واندفع:** الدرع (2.8 ثانية، 20 طاقة) يجعل خطك غير قابل للقطع ويصدّ الشهب. الاندفاع (12 طاقة) يمنحك سرعة لقطع خط خصم أو الهرب. الكريات الذهبية والقوى الخاصة (أوفردرايف، إيجيس، مغناطيس، دفعة طاقة) تعينك.
-6. **عاصفة وأحداث:** تتقلص الحلبة من 1800 إلى 480 بكسل خلال 175 ثانية والعاصفة تلتهم الأراضي على الأطراف، وتستنزف طاقة من يبقى خارجها. الشهب تحفر فجوات محايدة في الأراضي، واندفاع الذهب يغرق الخريطة بالطاقة، وإنزال الإمدادات يوزّع قوى خاصة.
-7. **الفوز:** الجولة تدوم 190 ثانية (3:10). من يُقطع خطه أو يفقد أرضه بالكامل يُقصى. عند نهاية الوقت يفوز العلم صاحب أكبر مساحة (ثم الأعلى طاقة عند التعادل)، وإذا بقي علم واحد فقط يفوز مباشرة. السولو يضم 15–22 علمًا، والغرف الجماعية تكمل إلى 16 مشاركًا.
+6. **حد العاصفة القاتل — بتحذير رسومي:** كل ما اقتربت من حافة الحلبة (آخر 300 بكسل قبل الخط) يظهر **جدار طاقة أحمر متوهج وقوس متقطع نابض وأسهم شفرات تشير للداخل وتوهج أحمر على أطراف الشاشة** — تحذير بصري بالكامل بلا أي نص. **إذا تجاوزت الخط تموت فورًا وتُمحى دولتك من الخريطة.** الحلبة تنكمش من نصف قطر 9000 إلى 2200 خلال 175 ثانية والعاصفة تلتهم الأراضي على الأطراف. الشهب تحفر فجوات محايدة، واندفاع الذهب يغرق الخريطة بالطاقة، وإنزال الإمدادات يوزّع قوى خاصة.
+7. **الفوز:** الجولة تدوم 190 ثانية (3:10). من يُقطع خطه أو يتجاوز حد العاصفة أو يفقد أرضه بالكامل يُقصى. عند نهاية الوقت يفوز العلم صاحب أكبر مساحة (ثم الأعلى طاقة عند التعادل)، وإذا بقي علم واحد فقط يفوز مباشرة. السولو يضم 15–22 علمًا، والغرف الجماعية تكمل إلى 16 مشاركًا. النسبة المئوية في الواجهة (أرضك ٪، المتصدرون، شريط الملكية) تعني حصتك من **إجمالي الأرض المملوكة** بين الأعلام الأحياء.
 
 ### المزايا
 
@@ -48,12 +48,12 @@ A browser `.io` territory game: play as a real national flag, start with a small
 ```bash
 npm install
 npm start          # http://localhost:8080  (PORT و HOST اختياريان)
-npm test           # 25 اختبارًا آليًا: 16 للمحاكاة + 9 للخادم
+npm test           # 26 اختبارًا آليًا: 17 للمحاكاة + 9 للخادم
 ```
 
 - على Windows (PowerShell) استخدم `npm.cmd install` و`npm.cmd start` و`npm.cmd test` إذا منعت سياسة التنفيذ `npm.ps1`.
 - `server/server.js` يقدّم الملفات الثابتة + WebSocket على `/ws` + فحص الصحة `/health` من منفذ واحد. اللعب الفردي وحده لا يحتاج خادمًا.
-- **`tests/sim.test.mjs` (16):** إعداد اللاعبين والأراضي، الحتمية، الحركة والاندفاع والدرع، رسم الخط وإغلاق الحلقة وضمّ الخلايا، **القطع القاتل** (سقوط العلم ومحو دولته بالكامل وتحويل أرضه إلى محايد) وحماية الدرع للخط، ضمّ أرض الخصم وإقصاؤه، تقلص الحلبة وتآكل الأطراف، الطاقة والتجدد والاستدعاء عند نفادها، الطيار الآلي، نهاية السولو، الترتيب عند التعادل، تفوّق البوتات الأصعب، جولة كاملة للبوتات، الأحداث والشهب، قواعد التغييرات السبعة، وتأثيرات القوى.
+- **`tests/sim.test.mjs` (17):** إعداد اللاعبين والأراضي، الحتمية، الحركة والاندفاع والدرع، رسم الخط وإغلاق الحلقة وضمّ الخلايا، **إغلاق الدائرة ذاتيًا عند عبور خطك** (ضمّ المنطقة والممر)، **القطع القاتل** (سقوط العلم ومحو دولته بالكامل) وحماية الدرع للخط، ضمّ أرض الخصم وإقصاؤه، تقلص الحلبة وتآكل الأطراف و**الموت عند تجاوز حد العاصفة**، الطاقة والتجدد والاستدعاء عند نفادها، الطيار الآلي، نهاية السولو، الترتيب عند التعادل، تفوّق البوتات الأصعب، جولة كاملة للبوتات، الأحداث والشهب، قواعد التغييرات السبعة، وتأثيرات القوى.
 - **`tests/server.test.mjs` (9):** تقديم الملفات و`/health` وحجب المسارات، تعطيل الخدمة الثابتة، ترميز البروتوكول (24 حقلًا للاعب + الكريات)، دورة الغرف والتحقق، اللقطة الكاملة للخريطة والأخطاء المرسلة على شكل فروقات خلايا ومطابقة عدد الخلايا لكل علم، رفض انتحال الحالة، نهاية الجولة والترتيب وإعادة اللعب، الطيار الآلي وترحيل المضيف وتنظيف الغرف، وحدود المعدل والرسائل التالفة.
 
 ### اللعب مع الأصدقاء (الوضع الجماعي)
@@ -78,8 +78,8 @@ index.html            القائمة، HUD (شريط الملكية، الخري
 style.css             تنسيق متجاوب (كمبيوتر/جوال) + RTL/LTR
 game.js               منطق المتصفح: الملف الشخصي، السولو، الجوال، عميل اللعب الجماعي واستقبال فروقات الأرض
 flags/*.svg           47 علمًا وطنيًا (بما فيها flags/sy.svg)
-js/sim.js             المحاكاة الحتمية المشتركة: شبكة 160×160 (3840 بكسل)، رسم الخطوط، flood-fill للضمّ، القطع، البوتات، التغييرات، القوى، الأحداث
-js/render.js          عرض Canvas: أرض بأنماط الأعلام تُرسم مباشرة في مساحة العالم، حدود، خطوط، أعلام، جزيئات، خريطة مصغّرة
+js/sim.js             المحاكاة الحتمية المشتركة: شبكة 800×800 (19200 بكسل، 640 ألف خلية)، رسم الخطوط، إغلاق ذاتي للدوائر، flood-fill محصور بمربع الحلقة، القطع القاتل، البوتات، التغييرات، القوى، الأحداث
+js/render.js          عرض Canvas: أرض بأنماط الأعلام تُرسم مباشرة في مساحة العالم، حدود، خطوط، أعلام، جزيئات، تحذير رسومي لحد العاصفة، خريطة مصغّرة تتقارب على منطقة اللعب
 js/audio.js           مؤثرات WebAudio إجرائية
 js/i18n.js            نصوص عربية/إنجليزية
 js/flags.js           قائمة الدول وألوانها ومسارات الأعلام
@@ -104,13 +104,15 @@ NATIONS.IO is a fast territory-control `.io` game set on a huge, explorable worl
 
 ### How a round plays
 
-- **World:** a 160×160 land grid (3840×3840 px, 25,600 cells) inside a ring that starts at radius 1800 and shrinks to 480. The camera follows your flag closely so you explore the map instead of seeing everything at once; the minimap and ownership bar give you the global picture.
+- **World:** a huge 800×800 land grid (19200×19200 px, 640,000 cells — five times wider than v3 and 25× the area). Every flag starts in the central battle region (radius ≈1700 px) while a vast neutral frontier waits outside. The camera follows your flag closely, so you explore instead of seeing everything at once; a zoom-to-action minimap and the ownership bar give you the global picture.
+- **Closing loops:** return to your own land, or simply draw a circle that crosses your own trail — a self-crossing loop closes automatically, claims everything inside and turns the trail into a land corridor that keeps the new circle attached to your country. Your territory is shaped by the path you drew.
+- **Storm edge warning (graphical, no text):** within 300 px of the ring a pulsing red energy wall, dashed danger arcs, inward chevrons and a red screen vignette appear around your flag. Crossing the line kills you instantly and wipes your country from the map. The ring shrinks from radius 9000 to 2200 over 175 s and erodes land on the rim.
 - **Pace:** movement is tuned for comfort — 195 px/s with smooth steering, so there is time to read the map, plan a loop and react. Dash gives a short burst for escapes and trail cuts.
 - **Movement / drawing:** mouse-follow, WASD/arrows or the mobile joystick. Energy slowly drains while drawing and recharges on your own land.
 - **Dash** (12 energy): a speed burst to reach a trail, cut a rival or escape. **Shield** (20 energy): makes your trail uncuttable and blocks meteors for 2.8 s.
 - **Getting cut:** touching a rival's trail while unshielded is lethal — your flag falls, your whole country is wiped from the map (neutral land) and the cutter earns a knockout plus a small energy reward. A shield makes your trail uncuttable for 2.8 s. Running out of energy while drawing only recalls you to base, it does not eliminate you.
-- **Losing land:** a flag that loses every cell (cut, annexed or eroded by the storm) is eliminated. When the 3:10 clock runs out, the flag with the most land wins (energy breaks ties); last flag standing also wins. Solo arenas hold 15–22 flags; rooms fill up to 16 participants.
-- **Storm & events:** the ring shrinks from 1800 to 480 px over 175 s and erodes land on the rim. Random events (gold rush, meteor storm with craters, resupply, arena collapse) and 7 round twists keep every match different. 320 fuel orbs and 4 power-ups (overdrive, aegis, magnet, surge) support aggressive plays.
+- **Losing land:** a flag that loses every cell (cut, annexed, storm-eroded or by crossing the storm edge) is eliminated. When the 3:10 clock runs out, the flag with the most land wins (energy breaks ties); last flag standing also wins. Solo arenas hold 15–22 flags; rooms fill up to 16 participants. HUD, leaderboard and bar percentages show each flag's share of all currently claimed land.
+- **Storm & events:** random events (gold rush, meteor storm with craters, resupply, arena collapse) and 7 round twists keep every match different. 1600 fuel orbs, power-ups and events are concentrated in the active play band around the flags.
 - **Bots:** four difficulties (easy / normal / hard / insane) control reaction time, loop size, greed, shield skill, dash use and how eagerly bots hunt rival trails. Because a cut is now lethal, bots wait on home land when a rival lurks nearby, pre-shield before hunting, abort loops early and sprint home when someone approaches their trail, and keep their loops clear of rivals.
 
 ### Run & test locally
@@ -120,16 +122,16 @@ Requires Node.js 20+.
 ```bash
 npm install
 npm start            # http://localhost:8080 (PORT / HOST optional)
-npm test             # 25 automated tests: 16 simulation + 9 server
+npm test             # 26 automated tests: 17 simulation + 9 server
 ```
 
 `tests/server.test.mjs` starts a real HTTP + WebSocket server on an ephemeral port and checks static serving, path blocking, health, protocol tuples (24-field player tuple including land cells), room lifecycle, the full map snapshot, cell-delta territory diffs that reconstruct every flag's live cell count, server-validated input, round end, rematch, host migration, autopilot and rate limits.
 
 ### Multiplayer architecture
 
-- `js/sim.js` is the deterministic, DOM-free simulation shared by solo play and the authoritative Node server. The world is a 160×160 grid of 24 px cells inside a 3840 px square; claims use a flood fill bounded by the player's own cells, rasterised trail and the storm ring.
-- Clients send only input intents (`x`, `y`, `dash`, `shield`). The server ticks at 60 Hz and broadcasts 20 Hz snapshots: interpolated player tuples (16 participants by default, 24-field tuples including land cells), sampled trail polylines, orbs/power-ups/meteors/events and compact `[cellIndex, ownerCode, …]` territory deltas; the full 25,600-cell territory grid is sent once on round start. Clients interpolate movement with a 90 ms delay and apply territory deltas immediately.
-- Renderer: land cells visible in the viewport are batched per owner and filled with seamless 6×4-cell flag-tile patterns directly in world space (crisp at every zoom, no giant offscreen bitmap), bordered per owner, with trails, waving flag heads, a live per-cell minimap and an ownership bar in the HUD.
+- `js/sim.js` is the deterministic, DOM-free simulation shared by solo play and the authoritative Node server. The world is an 800×800 grid of 24 px cells inside a 19200 px square; claims flood only the loop's bounding box using stamp arrays (O(loop), not O(map)), bounded by the player's own cells, rasterised trail and the storm ring. A self-crossing trail also closes its loop and turns the corridor into land.
+- Clients send only input intents (`x`, `y`, `dash`, `shield`). The server ticks at 60 Hz and broadcasts 20 Hz snapshots: interpolated player tuples (16 participants by default, 24-field tuples including land cells), sampled trail polylines, orbs/power-ups/meteors/events and compact `[cellIndex, ownerCode, …]` territory deltas; the full 640,000-cell territory grid is sent once on round start as run-length pairs (a few hundred KB, decoded into a typed array on the client). Clients interpolate movement with a 90 ms delay and apply territory deltas immediately; the whole country of a player who crosses the storm edge or is cut is wiped to neutral land.
+- Renderer: land cells visible in the viewport are batched per owner and filled with seamless 6×4-cell flag-tile patterns directly in world space (crisp at every zoom, no giant offscreen bitmap), bordered per owner, with trails, waving flag heads, a sampled zoom-to-action minimap (rebuilt only when ownership changes), an ownership bar in the HUD and a purely graphical storm-edge warning (glowing red wall sector, pulsing arcs, inward chevrons, red vignette) that appears 300 px before the lethal line.
 - Invite links `?room=CODE[&server=wss://…]`, 6-character room codes, host controls (bots on/off, start, back to lobby), room wins across rounds (humans only), disconnected players on autopilot, host migration and empty-room cleanup.
 
 ### Hosting status
@@ -140,7 +142,8 @@ npm test             # 25 automated tests: 16 simulation + 9 server
 
 ### Verification log
 
-- `npm.cmd test` → **25/25 passing** (16 simulation + 9 server), run twice back-to-back. The simulation suite covers the lethal cut rule: an unshielded trail touched by a rival eliminates its owner, wipes their whole country to neutral land and credits the cutter, while a shield blocks the cut and keeps the trail alive.
-- Browser E2E (Playwright + real Chrome, desktop 1440×900 and mobile 390×844 with touch): menu in Arabic/English with the territory copy, fullscreen, how-to, country search, profile persistence, solo start on the huge map (21 flags in the arena), ownership bar segments, live minimap, pause/resume freeze, holding a key leaves the 8×8 plot and draws a trail, a real keyboard loop (right → down → left → up) claims land and raises the HUD share (≈0.36% → ≈0.43%), result screen with land stats after the round, play again, pause language toggle, mobile joystick drawing and touch dash/shield energy costs — zero console/network errors. A separate desktop run sampled ~180 rAF callbacks/s in headless Chrome and claimed a +20-cell loop with real key holds.
+- `npm.cmd test` → **26/26 passing** (17 simulation + 9 server), run twice back-to-back. The simulation suite covers the lethal cut rule (victim eliminated, country wiped to neutral, cutter credited, shield blocks), the self-crossing loop rule (claims the circle + corridor), storm erosion and lethal crossing of the storm edge, and the difficulty scaling of the bots.
+- Browser E2E (Playwright + real Chrome, desktop 1440×900 and mobile 390×844 with touch): menu in Arabic/English with the territory copy, fullscreen, how-to, country search, profile persistence, solo start on the 800×800 world (21 flags, HUD reads "64 cells · 4.8%"), ownership bar segments, zoom-to-action minimap, pause/resume freeze, holding a key leaves the 8×8 plot and draws a trail, a real keyboard loop (right → down → left → up) grows the flag from 64 to 76 cells, result screen with land stats after the 3:10 round, play again, pause language toggle, mobile joystick drawing and touch dash/shield energy costs — zero console/network errors. A dedicated desktop run sampled ~180 rAF callbacks/s in headless Chrome and claimed a self-crossing circle with real key holds (land 5.3% → 6.1% of claimed land).
+- Storm-edge check with the real renderer + simulation in the browser: at gaps of 190 px and 55 px before the lethal line, the screenshot shows the glowing red wall sector, pulsing dashed arcs, inward chevron and red vignette (no text); moving past the line kills the flag instantly (`zone` + `eliminate:zone`), wipes its cells to neutral and ends the round.
 - Multiplayer E2E in two independent browsers (16 s test server, then the public Render server): room creation, invite-link auto-join, host-only controls, bots toggle propagation, synchronized timers, server-streamed trails while holding a key, 16-player result screens with map share and room scores, guest rematch guard, host return to lobby, second round, host leave with guest staying in the round, room cleanup, zero errors.
 - First browser checks and commits were done locally; `git push` and Render deploys use the GitHub CLI with the authenticated account `muhamid9397827`.

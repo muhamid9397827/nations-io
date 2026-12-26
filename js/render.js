@@ -147,12 +147,16 @@ export class Renderer {
     // Flag patterns are filled straight onto the main canvas in world space (crisp, no giant bitmap).
     this._tiles = new Map();
     this._patterns = new Map();
-    // Tiny per-cell minimap canvas (one pixel per land cell), rebuilt only when ownership changes.
+    // Tiny sampled minimap image (≈200 px for the 800-cell grid), rebuilt only when ownership changes.
+    this._mmRes = Math.min(200, GN);
+    this._mmFactor = Math.ceil(GN / this._mmRes);
     this._minimapCanvas = document.createElement('canvas');
-    this._minimapCanvas.width = GN; this._minimapCanvas.height = GN;
+    this._minimapCanvas.width = this._mmRes; this._minimapCanvas.height = this._mmRes;
     this._minimapCtx = this._minimapCanvas.getContext('2d');
-    this._minimapImg = this._minimapCtx.createImageData(GN, GN);
+    this._minimapImg = this._minimapCtx.createImageData(this._mmRes, this._mmRes);
     this._minimapOwner = new Int16Array(GN * GN).fill(-1);
+    this._minimapLast = -1e9;
+    this._minimapSig = '';
 
     this._boundResize = () => this.resize();
     window.addEventListener('resize', this._boundResize);
@@ -175,6 +179,8 @@ export class Renderer {
     this.fx.length = 0; this.rings.length = 0; this.texts.length = 0;
     this.flashAlpha = 0; this.shakeAmp = 0;
     this._minimapOwner.fill(-1);
+    this._minimapLast = -1e9;
+    this._minimapSig = '';
     this._patterns.clear();
     this._tiles.clear();
     if (snap) this.cam.snap = true;
@@ -470,7 +476,7 @@ export class Renderer {
     else target = leader() || { x: 0, y: 0 };
     let zoom;
     if (attract) {
-      zoom = clamp((Math.min(W, H) * 0.5) / Math.max(R * 1.12, 300), 0.15, 0.7);
+      zoom = clamp((Math.min(W, H) * 0.5) / Math.max(R * 1.12, 300), 0.07, 0.7);
     } else {
       // Follow the flag closely so the huge world feels explorable, like a big .io map.
       zoom = clamp(Math.min(W, H) / 800, 0.6, 1.1);
@@ -620,6 +626,13 @@ export class Renderer {
       ctx.setLineDash([]);
     }
     ctx.restore();
+
+    // Graphical storm-edge warning for the local player (no text): glowing red wall sector,
+    // pulsing danger arcs and inward chevrons appear on the edge long before reaching it.
+    if (!attract) {
+      const localP = (scene.players || []).find((p) => p.alive && String(p.id) === String(scene.selfId));
+      if (localP) this._drawStormWarning(ctx, localP, R, z, cx, cy, t);
+    }
 
     const viewPad = 80;
     const inView = (x, y) => {
@@ -948,10 +961,12 @@ export class Renderer {
         ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
       }
       const dc = Math.hypot(selfState.x, selfState.y);
-      if (dc > R && scene.state === 'playing') {
-        const a = 0.2 + 0.08 * Math.sin(t * 8);
-        const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.7);
-        vg.addColorStop(0, 'rgba(255, 60, 90, 0)'); vg.addColorStop(1, `rgba(255, 60, 90, ${a})`);
+      const gapToStorm = R - dc;
+      if (gapToStorm < 300 && scene.state === 'playing') {
+        const kk = clamp(1 - Math.max(0, gapToStorm) / 300, 0, 1);
+        const a = (0.05 + 0.24 * kk) * (0.62 + 0.38 * Math.sin(t * (5 + 13 * kk)));
+        const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.72);
+        vg.addColorStop(0, 'rgba(255, 40, 70, 0)'); vg.addColorStop(1, `rgba(255, 40, 70, ${a})`);
         ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
       }
       if (selfState.shield > 0 || selfState.aegis > 0) {
@@ -978,28 +993,120 @@ export class Renderer {
     ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
   }
 
+  /* ------------------------------------------- storm-edge graphical warning */
+  _drawStormWarning(ctx, selfP, R, z, cx, cy, t) {
+    const WARN = 300; // world px before the deadly line where the warning visuals start
+    const d = Math.hypot(selfP.x, selfP.y);
+    const gap = R - d;
+    if (gap > WARN) return;
+    const k = clamp(1 - gap / WARN, 0, 1); // 0 = entering the warning band, 1 = touching the line
+    const ang = Math.atan2(selfP.y, selfP.x);
+    const span = clamp(560 / Math.max(R, 200), 0.16, 0.6);
+    const ringS = R * z;
+    const speed = 5 + 15 * k;
+    const pulse = 0.55 + 0.45 * Math.sin(t * speed);
+    // 1) translucent energy wall hugging the ring sector next to the player
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, ringS + 26, ang - span, ang + span);
+    ctx.closePath();
+    ctx.clip();
+    const bandW = (150 + 190 * k) * z;
+    const wall = ctx.createRadialGradient(cx, cy, Math.max(0, ringS - bandW), cx, cy, ringS + 20);
+    wall.addColorStop(0, 'rgba(255, 60, 80, 0)');
+    wall.addColorStop(0.55, `rgba(255, 70, 80, ${0.08 + 0.2 * k * pulse})`);
+    wall.addColorStop(0.9, `rgba(255, 70, 80, ${0.26 + 0.34 * k * pulse})`);
+    wall.addColorStop(1, `rgba(255, 120, 110, ${0.4 + 0.4 * k * pulse})`);
+    ctx.fillStyle = wall;
+    ctx.fillRect(cx - ringS - 40, cy - ringS - 40, ringS * 2 + 80, ringS * 2 + 80);
+    ctx.restore();
+    // 2) pulsing arcs right on the edge inside the player's sector
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const rr = ringS - i * (9 + 9 * k) * z;
+      const a = clamp((0.34 + 0.46 * pulse + 0.18 * k) * (1 - i * 0.24), 0, 1);
+      ctx.strokeStyle = `rgba(255, ${104 - i * 26}, ${112 - i * 26}, ${a})`;
+      ctx.lineWidth = Math.max(1.4, (i === 0 ? 5.5 : 2.6) * z);
+      if (i > 0) {
+        ctx.setLineDash([(13 + 5 * k) * z, (11 + 5 * k) * z]);
+        ctx.lineDashOffset = (i === 1 ? 1 : -1) * t * (46 + 160 * k) * z;
+      }
+      ctx.beginPath(); ctx.arc(cx, cy, rr, ang - span, ang + span); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // 3) inward chevrons pointing away from the deadly line
+    const chevrons = 5;
+    const alpha = clamp((0.3 + 0.5 * pulse) * (0.35 + 0.65 * k), 0, 1);
+    ctx.fillStyle = `rgba(255, 96, 104, ${alpha})`;
+    ctx.strokeStyle = `rgba(255, 190, 160, ${alpha * 0.8})`;
+    ctx.lineWidth = Math.max(1, 1.4 * z);
+    const off = (18 + 10 * k) * z;
+    for (let c = 0; c < chevrons; c++) {
+      const a0 = ang + (c - (chevrons - 1) / 2) * (span * 0.34);
+      const x0 = cx + Math.cos(a0) * (ringS - off);
+      const y0 = cy + Math.sin(a0) * (ringS - off);
+      ctx.save();
+      ctx.translate(x0, y0);
+      ctx.rotate(a0 + Math.PI); // point inward, away from the edge
+      const s = (6 + 4 * k) * z;
+      ctx.beginPath(); ctx.moveTo(s, 0); ctx.lineTo(-s * 0.75, -s * 0.8); ctx.lineTo(-s * 0.2, 0); ctx.lineTo(-s * 0.75, s * 0.8); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+    // 4) hot white-red edge flash right when the line is very close
+    if (k > 0.7) {
+      const hot = (k - 0.7) / 0.3;
+      ctx.strokeStyle = `rgba(255, 235, 220, ${hot * (0.35 + 0.45 * Math.abs(Math.sin(t * 18)))})`;
+      ctx.lineWidth = Math.max(2, 3.2 * z);
+      ctx.beginPath(); ctx.arc(cx, cy, ringS, ang - span, ang + span); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   /* ------------------------------------------------------------- minimap */
-  _syncMinimapTiles(scene) {
+  _syncMinimapTiles(scene, force = false) {
     const terr = this._territoryOf(scene);
     if (!terr) return false;
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    if (!force && now - this._minimapLast < 180) return true;
+    this._minimapLast = now;
     const owner = terr.owner, prev = this._minimapOwner;
-    const n = Math.min(owner.length, prev.length);
-    let changed = false;
-    for (let i = 0; i < n; i++) { if (owner[i] !== prev[i]) { changed = true; break; } }
-    if (!changed) return true;
     const players = scene.players || [];
+    let sig = '';
+    for (let i = 0; i < players.length; i++) sig += (players[i].country || '') + ',';
+    let changed = sig !== this._minimapSig;
+    this._minimapSig = sig;
+    const n = Math.min(owner.length, prev.length);
+    if (!changed) {
+      for (let i = 0; i < n; i++) { if (owner[i] !== prev[i]) { changed = true; break; } }
+    }
+    if (!changed) return true;
+    for (let i = 0; i < n; i++) prev[i] = owner[i];
+    // Palette: index 0 = neutral background, k = flag k's accent colour.
+    const pal = [[8, 15, 28]];
+    for (const p of players) pal.push(countryRgb(p.country));
+    const res = this._mmRes, F = this._mmFactor;
     const data = this._minimapImg.data;
-    for (let i = 0; i < n; i++) {
-      const ow = owner[i];
-      prev[i] = ow;
-      let r = 8, g = 15, b = 28;
-      if (ow > 0) {
-        const pl = players[ow - 1];
-        const rgb = countryRgb(pl ? pl.country : 'sy');
-        r = rgb[0]; g = rgb[1]; b = rgb[2];
+    for (let my = 0; my < res; my++) {
+      for (let mx = 0; mx < res; mx++) {
+        let ow = 0;
+        for (let dy = 0; dy < F && !ow; dy++) {
+          const gy = my * F + dy;
+          if (gy >= GN) break;
+          const row = gy * GN;
+          for (let dx = 0; dx < F; dx++) {
+            const gx = mx * F + dx;
+            if (gx >= GN) break;
+            const v = owner[row + gx];
+            if (v > 0) { ow = v; break; }
+          }
+        }
+        const rgb = pal[ow] || pal[0];
+        const o = (my * res + mx) * 4;
+        data[o] = rgb[0]; data[o + 1] = rgb[1]; data[o + 2] = rgb[2]; data[o + 3] = 255;
       }
-      const o = i * 4;
-      data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = 255;
     }
     this._minimapCtx.putImageData(this._minimapImg, 0, 0);
     return true;
@@ -1016,25 +1123,37 @@ export class Renderer {
     const hasTerr = this._syncMinimapTiles(scene);
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, S, S);
+    // Zoom-to-action minimap: shows the settled band around the flags, growing as they explore.
+    let far = 700;
+    for (const p of scene.players || []) if (p.alive) far = Math.max(far, Math.hypot(p.x, p.y));
+    const range = clamp(Math.max(far + 900, 2600), 2200, GHALF);
     const half = S / 2;
     c.save();
     c.beginPath(); c.arc(half, half, half - 1, 0, TAU); c.clip();
     c.fillStyle = '#081120'; c.fillRect(0, 0, S, S);
-    if (hasTerr) c.drawImage(this._minimapCanvas, 0, 0, GN, GN, 0, 0, S, S);
-    // storm tint outside the current ring
-    const R = scene.radius || 1800;
-    const rs = (R / GHALF) * half;
-    c.save();
-    c.beginPath(); c.rect(0, 0, S, S); c.arc(half, half, rs, 0, TAU, true); c.clip('evenodd');
-    c.fillStyle = 'rgba(4, 8, 18, 0.55)'; c.fillRect(0, 0, S, S);
-    c.restore();
-    c.strokeStyle = 'rgba(200, 230, 255, 0.4)'; c.lineWidth = 1.1; c.beginPath(); c.arc(half, half, rs, 0, TAU); c.stroke();
+    if (hasTerr) {
+      const F = this._mmFactor;
+      const src = (GHALF - range) / GCELL / F;
+      const srcSize = (2 * range) / GCELL / F;
+      c.imageSmoothingEnabled = true;
+      c.drawImage(this._minimapCanvas, src, src, srcSize, srcSize, 0, 0, S, S);
+    }
+    // storm tint outside the current ring (only when the ring is inside the minimap window)
+    const R = scene.radius || 9000;
+    const rs = (R / range) * half;
+    if (R < range) {
+      c.save();
+      c.beginPath(); c.rect(0, 0, S, S); c.arc(half, half, rs, 0, TAU, true); c.clip('evenodd');
+      c.fillStyle = 'rgba(4, 8, 18, 0.6)'; c.fillRect(0, 0, S, S);
+      c.restore();
+      c.strokeStyle = 'rgba(255, 120, 130, 0.75)'; c.lineWidth = 1.4; c.beginPath(); c.arc(half, half, rs, 0, TAU); c.stroke();
+    }
     // players
     for (const p of scene.players || []) {
       if (!p.alive) continue;
-      const x = (p.x / GHALF) * half + half, y = (p.y / GHALF) * half + half;
+      const x = clamp((p.x / range) * half + half, 3, S - 3), y = clamp((p.y / range) * half + half, 3, S - 3);
       const self = selfId != null && String(p.id) === String(selfId);
-      c.beginPath(); c.arc(x, y, self ? 4 : 2.4, 0, TAU);
+      c.beginPath(); c.arc(x, y, self ? 4.4 : 2.6, 0, TAU);
       c.fillStyle = self ? '#ffffff' : countryColor(p.country);
       c.fill();
       if (self) { c.lineWidth = 1.4; c.strokeStyle = '#082033'; c.stroke(); }

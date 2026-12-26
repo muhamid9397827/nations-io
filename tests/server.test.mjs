@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGameServer } from '../server/server.js';
-import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode, decodePlayer, decodeOrb } from '../js/protocol.js';
+import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode, decodePlayer, decodeOrb, decodeTerritoryRLE } from '../js/protocol.js';
 import { TWIST_KEYS, TWISTS, TUNING, GRID } from '../js/sim.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -315,9 +315,13 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.ok(Array.isArray(full1.orbs) && full1.orbs.length >= 80, 'fuel orbs are spawned');
   assert.equal(full1.difficulty, 'normal');
   const NN = GRID.N * GRID.N;
-  assert.ok(Array.isArray(full1.territory) && full1.territory.length === NN, 'full snapshot carries the whole territory grid');
-  assert.ok(full1.territory.every((v) => Number.isInteger(v) && v >= 0 && v <= MP.TARGET_TOTAL));
-  assert.ok(full1.mapCells > 12000 && full1.mapCells <= NN);
+  assert.equal(full1.territoryEncoding, 'rle', 'full snapshot carries the grid as run-length pairs');
+  assert.ok(Array.isArray(full1.territory) && full1.territory.length % 2 === 0 && full1.territory.length < NN, 'RLE is compact');
+  const grid = new Int16Array(NN);
+  assert.equal(decodeTerritoryRLE(full1.territory, grid), NN, 'RLE covers the whole grid');
+  assert.ok(grid.every((v) => Number.isInteger(v) && v >= 0 && v <= MP.TARGET_TOTAL));
+  assert.ok(full1.territory.reduce((n, v, i) => n + (i % 2 === 0 ? v : 0), 0) === NN, 'run lengths sum to the grid size');
+  assert.ok(full1.mapCells > 300000 && full1.mapCells <= NN);
   assert.ok(full1.trails && typeof full1.trails === 'object');
   assert.equal(full1.gridN, GRID.N);
 
@@ -329,7 +333,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   assert.equal(players.filter((p) => p.isBot).length, MP.TARGET_TOTAL - 2);
   assert.equal(players.filter((p) => !p.isBot).length, 2);
   const ownedByCode = new Array(MP.TARGET_TOTAL + 1).fill(0);
-  for (const v of full1.territory) if (v > 0) ownedByCode[v]++;
+  for (const v of grid) if (v > 0) ownedByCode[v]++;
   const ownedCells = ownedByCode.reduce((a, b) => a + b, 0);
   assert.ok(ownedCells >= MP.TARGET_TOTAL * 30, `every flag starts with real land (${ownedCells} cells)`);
   for (let k = 1; k <= MP.TARGET_TOTAL; k++) {
@@ -394,7 +398,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
     if (d.orbsR) for (const id of d.orbsR) orbMap.delete(id);
   }
   assert.ok(deltas[0].time >= 0);
-  assert.ok(orbMap.size >= 150 && orbMap.size <= 600, 'delta orbs reconstruct a sane arena');
+  assert.ok(orbMap.size >= 800 && orbMap.size <= 2400, 'delta orbs reconstruct a sane arena');
   const dPlayers = deltas[0].players.map(decodePlayer);
   assert.equal(dPlayers.length, MP.TARGET_TOTAL);
   assert.ok(dPlayers.some((p) => p.id === c1.id) && dPlayers.some((p) => p.id === c2.id));
@@ -458,7 +462,7 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
   // full snapshot must reproduce every flag's live cell count on every snapshot.
   const terrMark = c1.mark();
   const terrSnap = await c1.next((m) => m.t === 'snap' && !m.full && Array.isArray(m.terr) && m.terr.length >= 2, { from: terrMark, timeout: 15000, label: 'territory delta from a bot claim' });
-  const replay = Int16Array.from(full1.territory);
+  const replay = Int16Array.from(grid);
   let replayed = 0;
   const checkCounts = (snap) => {
     const cnt = new Array(MP.TARGET_TOTAL + 1).fill(0);
@@ -507,11 +511,12 @@ test('round end, placements, room wins, rematch and second round', async (t) => 
   assert.ok(winner && winner.place === 1, 'winnerId is the first-place flag');
   assert.equal(winner.country, e1.players[0].country);
   for (const p of e1.players) {
-    for (const key of ['id', 'name', 'country', 'place', 'energy', 'maxEnergy', 'cells', 'maxCells', 'cellsClaimed', 'cellsStolen', 'cuts', 'timesCut', 'kills', 'orbsCollected', 'shieldBlocks', 'dashes', 'aliveTime']) {
+    for (const key of ['id', 'name', 'country', 'place', 'energy', 'maxEnergy', 'cells', 'maxCells', 'maxShare', 'cellsClaimed', 'cellsStolen', 'cuts', 'timesCut', 'kills', 'orbsCollected', 'shieldBlocks', 'dashes', 'aliveTime']) {
       assert.ok(key in p, `roundEnd player is missing ${key}`);
     }
     assert.ok(p.cells >= 30, 'no flag could lose land during the 1.8 s test round');
     assert.equal(p.maxCells, p.cells);
+    assert.ok(typeof p.maxShare === 'number' && p.maxShare > 0 && p.maxShare <= 1, 'best land share is reported');
     assert.equal(typeof p.isBot, 'boolean');
     assert.ok(p.place >= 1 && p.place <= MP.TARGET_TOTAL);
   }

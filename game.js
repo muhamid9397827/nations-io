@@ -4,13 +4,13 @@
  * WebSocket client. The simulation itself lives in js/sim.js and is shared with
  * the authoritative server in server/server.js.
  */
-import { Sim, TUNING, DIFFICULTY, POWERUPS } from './js/sim.js';
+import { Sim, TUNING, DIFFICULTY, POWERUPS, GRID } from './js/sim.js';
 import { COUNTRY_MAP, flagPath, loadFlags, countryName, countryColor } from './js/flags.js';
 import { STRINGS, makeT, applyStaticTranslations } from './js/i18n.js';
 import { Sfx } from './js/audio.js';
 import { Renderer } from './js/render.js';
 import { NetClient, defaultServerUrl, normalizeServerUrl } from './js/net.js';
-import { MP as NET, normalizeCode, validRoomCode, decodePlayer, decodeOrb } from './js/protocol.js';
+import { MP as NET, normalizeCode, validRoomCode, decodePlayer, decodeOrb, decodeTerritoryRLE } from './js/protocol.js';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (id) => document.getElementById(id);
@@ -88,12 +88,16 @@ const DEFAULT_PROFILE = {
   name: '', country: 'sy', lang: 'ar', sound: true, difficulty: 'normal',
   stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0 }, server: '',
 };
-function fmtShare(cells, mapCells) {
-  if (!mapCells || !(cells > 0)) return '0%';
-  const pct = (cells / mapCells) * 100;
+function fmtPct(pct) {
+  if (!(pct > 0)) return '0%';
   if (pct < 1) return pct.toFixed(2) + '%';
   if (pct < 10) return pct.toFixed(1) + '%';
   return Math.round(pct) + '%';
+}
+/* Share of all claimed land held by a flag (target is usually the number of cells or a 0..1 share). */
+function fmtShare(cells, total) {
+  if (!total || !(cells > 0)) return '0%';
+  return fmtPct((cells / total) * 100);
 }
 function loadProfile() {
   let p = {};
@@ -413,7 +417,10 @@ function paintHud(s) {
     if (String(ranked[i].id) === String(self.id)) { rank = i + 1; break; }
   }
   if (hudCache.rank !== rank) { hudCache.rank = rank; R.hudRank.textContent = '#' + (rank || '-'); }
-  const kills = t('hudLandShort', { n: fmtShare(self.cells || 0, s.mapCells || 0) });
+  // Shares are measured against all claimed land held by living flags.
+  let totalCells = 0;
+  for (const p of ranked) if (p.alive) totalCells += p.cells || 0;
+  const kills = t('hudLandShort', { n: self.cells || 0, p: self.alive ? fmtShare(self.cells || 0, totalCells) : '—' });
   if (hudCache.kills !== kills) { hudCache.kills = kills; R.hudKills.textContent = kills; }
 
   let extra = '';
@@ -430,17 +437,16 @@ function paintHud(s) {
 
   let lb = '';
   const top = ranked.slice(0, 6);
-  const mapCells = s.mapCells || 0;
   for (let i = 0; i < top.length; i++) {
     const p = top[i];
     const me = String(p.id) === String(self.id);
     lb += `<li class="lb-row${me ? ' me' : ''}${p.alive ? '' : ' dead'}"><span class="lb-rank">${i + 1}</span>` +
       `<img src="${flagPath(p.country)}" alt="" draggable="false"><span class="lb-name">${esc(p.name)}</span>` +
-      `<span class="lb-energy" title="${esc(t('landLabel'))}">${p.alive ? fmtShare(p.cells || 0, mapCells) : '—'}</span></li>`;
+      `<span class="lb-energy" title="${esc(t('landLabel'))}">${p.alive ? fmtShare(p.cells || 0, totalCells) : '—'}</span></li>`;
   }
   if (hudCache.lb !== lb) { hudCache.lb = lb; R.lbList.innerHTML = lb; }
 
-  // Land ownership bar: each flag's share of the whole map.
+  // Land ownership bar: each flag's share of all claimed land.
   let barKey = '';
   const segs = [];
   for (const p of ranked) {
@@ -449,12 +455,12 @@ function paintHud(s) {
     if (segs.length >= 8) break;
   }
   for (const p of segs) barKey += (p.country || '') + ':' + (p.cells || 0) + '|';
-  barKey += mapCells;
+  barKey += totalCells;
   if (R.mapBar && hudCache.mapBar !== barKey) {
     hudCache.mapBar = barKey;
     let html = '';
     for (const p of segs) {
-      const w = mapCells ? clamp(((p.cells || 0) / mapCells) * 100, 0.4, 100) : 0;
+      const w = totalCells ? clamp(((p.cells || 0) / totalCells) * 100, 0.4, 100) : 0;
       const me = String(p.id) === String(self.id);
       html += `<i class="${me ? 'me' : ''}" style="width:${w.toFixed(2)}%;background:${countryColor(p.country)}"></i>`;
     }
@@ -509,6 +515,11 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
       }
       case 'eliminate': {
         const victimName = String(e.name || '?');
+        if (e.cause === 'zone') {
+          if (mine) { addFeed(esc(t('stormTookYou')), 'bad'); sfx.play('hurt'); }
+          else addFeed(esc(t('stormTook', { name: victimName })), '');
+          break;
+        }
         if (e.cause === 'cut') {
           // Cutting kills are announced by the 'cut' event for the two parties; inform everyone else.
           if (byMe) sfx.play('eliminate');
@@ -773,7 +784,7 @@ function paintResult(d) {
   const s = d.self || {};
   const boxes = [
     { label: t('statMaxLand') + (d.newBest ? ' • ' + t('newBest') : ''), value: Math.round(s.maxCells || s.cells || 0), cls: 'gold' },
-    { label: t('statShare'), value: fmtShare(s.maxCells || s.cells || 0, d.mapCells || 0), cls: 'cyan' },
+    { label: t('statShare'), value: fmtPct((s.maxShare || 0) * 100), cls: 'cyan' },
     { label: t('statClaimed'), value: s.cellsClaimed || 0, cls: '' },
     { label: t('statStolen'), value: s.cellsStolen || 0, cls: '' },
     { label: t('statCuts'), value: s.cuts || 0, cls: '' },
@@ -1194,7 +1205,12 @@ function applyFullSnap(full, now) {
   mp.meteors = full.meteors || [];
   mp.event = full.event || null;
   mp.mapCells = full.mapCells || 0;
-  mp.grid = Array.isArray(full.territory) ? Int16Array.from(full.territory) : null;
+  if (Array.isArray(full.territory)) {
+    const grid = new Int16Array(GRID.N * GRID.N);
+    if (full.territoryEncoding === 'rle') decodeTerritoryRLE(full.territory, grid);
+    else if (full.territory.length === grid.length) grid.set(full.territory);
+    mp.grid = grid;
+  } else mp.grid = null;
   mp.trails = decodeTrails(full.trails);
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps = [{ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId }];

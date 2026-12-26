@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes, randomInt } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Sim, TUNING, TWISTS, COUNTRY_IDS, GRID } from '../js/sim.js';
-import { MP, encodePlayer, encodeOrb, normalizeCode, validRoomCode } from '../js/protocol.js';
+import { MP, encodePlayer, encodeOrb, encodeTerritoryRLE, normalizeCode, validRoomCode } from '../js/protocol.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -352,7 +352,8 @@ export function createGameServer(options = {}) {
       msg.difficulty = sim.difficulty;
       msg.mapCells = sim.mapCells;
       msg.orbs = sim.orbs.map(encodeOrb);
-      msg.territory = Array.from(sim.owner);
+      msg.territory = encodeTerritoryRLE(sim.owner);
+      msg.territoryEncoding = 'rle';
       msg.gridN = GRID.N;
       room.orbsSent = new Map(sim.orbs.map((o) => [o.id, { x: o.x, y: o.y, lifeQ: o.temp ? Math.ceil(o.life * 4) : 0, type: o.type }]));
       room.terrSent = sim.owner.slice();
@@ -425,7 +426,8 @@ export function createGameServer(options = {}) {
     const players = sim.players.map((p) => ({
       id: p.id, name: p.name, country: p.country, isBot: !!p.isBot, alive: !!p.alive,
       place: p.place || 0, energy: Math.round(p.energy), maxEnergy: Math.round(p.maxEnergy || p.energy),
-      cells: p.cells || 0, maxCells: p.maxCells || 0, cellsClaimed: p.cellsClaimed || 0, cellsStolen: p.cellsStolen || 0,
+      cells: p.cells || 0, maxCells: p.maxCells || 0, maxShare: Math.round((p.maxShare || 0) * 10000) / 10000,
+      cellsClaimed: p.cellsClaimed || 0, cellsStolen: p.cellsStolen || 0,
       cuts: p.cuts || 0, timesCut: p.timesCut || 0, kills: p.kills || 0,
       orbsCollected: p.orbsCollected || 0, shieldBlocks: p.shieldBlocks || 0, dashes: p.dashes || 0,
       aliveTime: Math.round((p.aliveTime || 0) * 10) / 10,
