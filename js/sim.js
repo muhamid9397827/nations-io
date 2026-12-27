@@ -67,6 +67,7 @@ export const TUNING = {
   ORB_COUNT: 1600,
   COMBO_WINDOW: 3.2,
   BOT_GRACE: 2.4,
+  CAPITAL_SIEGE_R: 240,
 };
 
 export const POWERUPS = {
@@ -198,7 +199,14 @@ export class Sim {
     this._edgeSeen = new Uint8Array(NN);
     this._stamp = 0;
     this._queue = null;
+    this._supplySeen = new Uint16Array(NN);
+    this._collapseSeen = new Uint16Array(NN);
+    this._supplyStamp = 0;
+    this._collapseStamp = 0;
+    this._supplyQueue = new Int32Array(8192);
+    this._threatT = 0;
     this._erodeT = 0;
+    this._erodeR = this.startRadius;
     this.mapCells = 0;
     // Cells whose owner changed since the last network snapshot (drained by the server).
     this.changed = new Set();
@@ -235,6 +243,10 @@ export class Sim {
       rivalry: null, rivalryCd: 0, rivalryWins: 0, biggestClaim: 0, leaderKills: 0,
       stolenFrom: {}, lostTo: {}, eliminatedBy: null, eliminatedByName: '', eliminatedByCountry: '', eliminatedCause: '',
       _grudgeIdx: 0, _grudgeT: 0,
+      capGx: 0, capGy: 0, capX: 0, capY: 0,
+      capitalGx: 0, capitalGy: 0, capitalX: 0, capitalY: 0,
+      capitalsCaptured: 0, supplyCuts: 0, collapsedCells: 0, biggestCollapse: 0, capitalDefenses: 0,
+      _capThreatBy: 0, _capThreatStart: 0, _capThreatUntil: 0, _capThreatConfirmed: false,
       orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
@@ -307,6 +319,8 @@ export class Sim {
       p.x = sx / count; p.y = sy / count;
       p.angle = Math.atan2(-p.y, -p.x) || 0;
       p.cells = count; p.maxCells = count;
+      // The capital is fixed at the centre cell of the player's original home plot.
+      this._setCapitalCell(p, gx0 + half - 1, gy0 + half - 1);
       p._idleX = p.x; p._idleY = p.y;
       p._landX = p.x; p._landY = p.y; p._landKnown = true;
       placed.push({ x: p.x, y: p.y });
@@ -361,9 +375,224 @@ export class Sim {
         if (best) claimSquare(p, best.gx0, best.gy0);
         else {
           p.x = 0; p.y = 0; placed.push({ x: 0, y: 0 });
+          this._setCapitalCell(p, Math.floor((HALF) / CELL), Math.floor((HALF) / CELL));
         }
       }
     }
+  }
+
+  /* ---------------------------------------------------- capital & supply lines */
+
+  _setCapitalCell(p, gx, gy) {
+    p.capGx = p.capitalGx = clamp(gx, 0, N - 1);
+    p.capGy = p.capitalGy = clamp(gy, 0, N - 1);
+    p.capX = p.capitalX = cellX(p.capGx);
+    p.capY = p.capitalY = cellY(p.capGy);
+  }
+
+  _capitalCell(p) {
+    return p.capGy * N + p.capGx;
+  }
+
+  _nextSupplyStamp() {
+    let s = ++this._supplyStamp;
+    if (s > 65534) { this._supplySeen.fill(0); this._supplyStamp = 1; s = 1; }
+    return s;
+  }
+
+  _nextCollapseStamp() {
+    let s = ++this._collapseStamp;
+    if (s > 65534) { this._collapseSeen.fill(0); this._collapseStamp = 1; s = 1; }
+    return s;
+  }
+
+  /* Compact row-run encoding of a list of cell indices for collapse/fade effects. */
+  _encodeRuns(cells) {
+    const n = cells ? cells.length : 0;
+    if (!n) return { runs: [], cells: 0, x: 0, y: 0, r: 0 };
+    const arr = cells.slice().sort((a, b) => a - b);
+    const runs = [];
+    let total = 0, sumGX = 0, sumGY = 0;
+    let minX = N, maxX = -1, minY = N, maxY = -1;
+    let prevRow = -1, startCol = 0, prevCol = -2;
+    for (let k = 0; k < n; k++) {
+      const idx = arr[k], gy = (idx / N) | 0, gx = idx % N;
+      total++;
+      sumGX += gx; sumGY += gy;
+      if (gx < minX) minX = gx; if (gx > maxX) maxX = gx;
+      if (gy < minY) minY = gy; if (gy > maxY) maxY = gy;
+      if (gy === prevRow && gx === prevCol + 1) {
+        prevCol = gx;
+      } else {
+        if (prevRow >= 0) runs.push(prevRow, startCol, prevCol - startCol + 1);
+        prevRow = gy; startCol = gx; prevCol = gx;
+      }
+    }
+    if (prevRow >= 0) runs.push(prevRow, startCol, prevCol - startCol + 1);
+    const x = (sumGX / total + 0.5) * CELL - HALF;
+    const y = (sumGY / total + 0.5) * CELL - HALF;
+    const rx = Math.max(Math.abs(x - (minX * CELL - HALF)), Math.abs(x - ((maxX + 1) * CELL - HALF)));
+    const ry = Math.max(Math.abs(y - (minY * CELL - HALF)), Math.abs(y - ((maxY + 1) * CELL - HALF)));
+    return { runs, cells: total, x, y, r: Math.hypot(rx, ry) };
+  }
+
+  /* After a natural event destroys the capital cell, move the capital to a cell inside the
+   * largest remaining 4-connected region (no manual relocation exists). */
+  _relocateCapital(v, cause = 'meteor', removedCells = null) {
+    const o = this.owner, idx = v.idx, total = this.counts[idx];
+    if (!v.alive || total <= 0) return false;
+    let q = this._supplyQueue;
+    if (!q || q.length < 8192) q = this._supplyQueue = new Int32Array(8192);
+    const grow = () => { const nq = new Int32Array(q.length * 2); nq.set(q); this._supplyQueue = q = nq; };
+    const seen = this._collapseSeen;
+    let stamp = this._nextCollapseStamp();
+    let bestSeed = -1, bestSize = 0, visitedTotal = 0;
+    const scanComponent = (seed) => {
+      let head = 0, tail = 0;
+      seen[seed] = stamp; q[tail++] = seed;
+      let cnt = 0;
+      while (head < tail) {
+        const i = q[head++]; cnt++;
+        const gx = i % N, gy = (i / N) | 0;
+        if (gx > 0) { const ni = i - 1; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+        if (gx + 1 < N) { const ni = i + 1; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+        if (gy > 0) { const ni = i - N; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+        if (gy + 1 < N) { const ni = i + N; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+      }
+      visitedTotal += cnt;
+      if (cnt > bestSize) { bestSize = cnt; bestSeed = seed; }
+    };
+    if (removedCells) {
+      for (let k = 0; k < removedCells.length; k++) {
+        const i = removedCells[k], gx = i % N, gy = (i / N) | 0;
+        if (gx > 0) { const ni = i - 1; if (o[ni] === idx && seen[ni] !== stamp) scanComponent(ni); }
+        if (gx + 1 < N) { const ni = i + 1; if (o[ni] === idx && seen[ni] !== stamp) scanComponent(ni); }
+        if (gy > 0) { const ni = i - N; if (o[ni] === idx && seen[ni] !== stamp) scanComponent(ni); }
+        if (gy + 1 < N) { const ni = i + N; if (o[ni] === idx && seen[ni] !== stamp) scanComponent(ni); }
+      }
+    }
+    if (visitedTotal < total) {
+      // Safety fallback for unusual externally injected states: seed every remaining component.
+      for (let i = 0; i < NN; i++) if (o[i] === idx && seen[i] !== stamp) scanComponent(i);
+    }
+    if (bestSeed < 0) return false;
+    // Walk the largest region once more to pick the cell nearest its centroid.
+    stamp = this._nextCollapseStamp();
+    let head = 0, tail = 0;
+    seen[bestSeed] = stamp; q[tail++] = bestSeed;
+    const comp = [];
+    let sumGX = 0, sumGY = 0;
+    while (head < tail) {
+      const i = q[head++]; comp.push(i);
+      const gx = i % N, gy = (i / N) | 0;
+      sumGX += gx; sumGY += gy;
+      if (gx > 0) { const ni = i - 1; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+      if (gx + 1 < N) { const ni = i + 1; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+      if (gy > 0) { const ni = i - N; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+      if (gy + 1 < N) { const ni = i + N; if (o[ni] === idx && seen[ni] !== stamp) { seen[ni] = stamp; if (tail >= q.length) grow(); q[tail++] = ni; } }
+    }
+    const cx = sumGX / comp.length, cy = sumGY / comp.length;
+    let chosen = comp[0], bestD = Infinity;
+    for (let k = 0; k < comp.length; k++) {
+      const i = comp[k], gx = i % N, gy = (i / N) | 0;
+      const d = (gx - cx) * (gx - cx) + (gy - cy) * (gy - cy);
+      if (d < bestD) { bestD = d; chosen = i; }
+    }
+    const oldX = v.capX, oldY = v.capY;
+    this._setCapitalCell(v, chosen % N, (chosen / N) | 0);
+    this.emit({ type: 'capitalMoved', id: v.id, x: v.capX, y: v.capY, oldX, oldY, cause, country: v.country, name: v.name });
+    return true;
+  }
+
+  /* Enforce 4-connected supply from the capital for one damaged country. Only this player's
+   * cells are searched; disconnected regions (not touching the capital through own cells) collapse
+   * to neutral. Removed cells are this operation's stolen/eroded cells and seed the search for
+   * severed regions without scanning the whole map. */
+  _enforceSupply(vIdx, attacker, cause, removedCells = null) {
+    const v = this.players[vIdx - 1];
+    if (!v || !v.alive || this.counts[vIdx] <= 0) return 0;
+    const o = this.owner;
+    let capIdx = this._capitalCell(v);
+    if (o[capIdx] !== vIdx) {
+      if (!this._relocateCapital(v, cause, removedCells)) return 0;
+      capIdx = this._capitalCell(v);
+    }
+    let q = this._supplyQueue;
+    if (!q || q.length < 8192) q = this._supplyQueue = new Int32Array(8192);
+    let tail = 0;
+    const enqueue = (i) => {
+      if (tail >= q.length) { const nq = new Int32Array(q.length * 2); nq.set(q); this._supplyQueue = q = nq; }
+      q[tail++] = i;
+    };
+    const seen = this._supplySeen;
+    const stamp = this._nextSupplyStamp();
+    let head = 0, connected = 0;
+    seen[capIdx] = stamp; tail = 0; enqueue(capIdx);
+    while (head < tail) {
+      const i = q[head++]; connected++;
+      const gx = i % N, gy = (i / N) | 0;
+      if (gx > 0) { const ni = i - 1; if (o[ni] === vIdx && seen[ni] !== stamp) { seen[ni] = stamp; enqueue(ni); } }
+      if (gx + 1 < N) { const ni = i + 1; if (o[ni] === vIdx && seen[ni] !== stamp) { seen[ni] = stamp; enqueue(ni); } }
+      if (gy > 0) { const ni = i - N; if (o[ni] === vIdx && seen[ni] !== stamp) { seen[ni] = stamp; enqueue(ni); } }
+      if (gy + 1 < N) { const ni = i + N; if (o[ni] === vIdx && seen[ni] !== stamp) { seen[ni] = stamp; enqueue(ni); } }
+    }
+    const total = this.counts[vIdx];
+    if (connected >= total) return 0;
+    const cseen = this._collapseSeen;
+    const cstamp = this._nextCollapseStamp();
+    const collapsed = [];
+    const explore = (seed) => {
+      if (o[seed] !== vIdx || seen[seed] === stamp || cseen[seed] === cstamp) return;
+      cseen[seed] = cstamp; tail = 0; enqueue(seed);
+      let h = 0;
+      while (h < tail) {
+        const i = q[h++]; collapsed.push(i);
+        const gx = i % N, gy = (i / N) | 0;
+        if (gx > 0) { const ni = i - 1; if (o[ni] === vIdx && seen[ni] !== stamp && cseen[ni] !== cstamp) { cseen[ni] = cstamp; enqueue(ni); } }
+        if (gx + 1 < N) { const ni = i + 1; if (o[ni] === vIdx && seen[ni] !== stamp && cseen[ni] !== cstamp) { cseen[ni] = cstamp; enqueue(ni); } }
+        if (gy > 0) { const ni = i - N; if (o[ni] === vIdx && seen[ni] !== stamp && cseen[ni] !== cstamp) { cseen[ni] = cstamp; enqueue(ni); } }
+        if (gy + 1 < N) { const ni = i + N; if (o[ni] === vIdx && seen[ni] !== stamp && cseen[ni] !== cstamp) { cseen[ni] = cstamp; enqueue(ni); } }
+      }
+    };
+    if (removedCells) {
+      for (let k = 0; k < removedCells.length; k++) {
+        const i = removedCells[k], gx = i % N, gy = (i / N) | 0;
+        if (gx > 0) explore(i - 1);
+        if (gx + 1 < N) explore(i + 1);
+        if (gy > 0) explore(i - N);
+        if (gy + 1 < N) explore(i + N);
+      }
+    }
+    if (collapsed.length < total - connected) {
+      // Fallback when a severed region is not adjacent to removedCells (should not happen under
+      // the invariant, but keeps externally mutated/test states consistent).
+      for (let i = 0; i < NN; i++) if (o[i] === vIdx && seen[i] !== stamp && cseen[i] !== cstamp) explore(i);
+    }
+    const cells = collapsed.length;
+    if (!cells) return 0;
+    const changed = this.changed;
+    for (let k = 0; k < cells; k++) {
+      const i = collapsed[k];
+      if (o[i] === vIdx) { o[i] = 0; changed.add(i); this.counts[vIdx]--; }
+    }
+    v.cells = this.counts[vIdx];
+    const pack = this._encodeRuns(collapsed);
+    if (attacker && cause === 'supply') {
+      attacker.supplyCuts = (attacker.supplyCuts || 0) + 1;
+      attacker.collapsedCells = (attacker.collapsedCells || 0) + cells;
+      attacker.biggestCollapse = Math.max(attacker.biggestCollapse || 0, cells);
+      this.emit({
+        type: 'supplyCut', id: v.id, by: attacker.id, cells, x: pack.x, y: pack.y,
+        country: v.country, name: v.name, byCountry: attacker.country, byName: attacker.name, total: v.cells,
+      });
+    }
+    this.emit({
+      type: 'collapse', id: v.id, by: attacker ? attacker.id : null, cause,
+      cells, runs: pack.runs, x: pack.x, y: pack.y, r: pack.r,
+      country: v.country, name: v.name, total: v.cells,
+      byCountry: attacker ? attacker.country : '', byName: attacker ? attacker.name : '',
+    });
+    return cells;
   }
 
   _cleanName(raw, fallback) {
@@ -485,6 +714,7 @@ export class Sim {
       cutId: null,
       cutT: 0,
       cautionUntil: 0,
+      postLandUntil: 0,
       route: null,
       routeRetryT: 0,
     };
@@ -706,6 +936,9 @@ export class Sim {
       if (ev.kind === 'claim') {
         const p = ev.p;
         if (!p.alive || p.trail.length === 0) continue;
+        // If an earlier event this step severed the landing land from the capital, the return
+        // no longer closes a legal loop on owned land.
+        if (this._ownerAt(p.x, p.y) !== p.idx) continue;
         this._claim(p);
         p._claimedThisTick = true;
       } else if (ev.kind === 'self') {
@@ -807,7 +1040,8 @@ export class Sim {
           if (ow === b.idx) own++;
           else if (ow > 0) {
             enemy++;
-            let w = enemyWeight;
+            const evictim = this.players[ow - 1];
+            let w = enemyWeight * (1 + Math.min(0.35, ((evictim ? evictim.cells : 0) / 6000) * (0.5 + ai.aggression)));
             if (b._grudgeT > this.time && ow === b._grudgeIdx) w *= 1.45;
             if (ai.profile === 'opportunist' && ow === leaderIdx) w *= 1.35;
             enemyScore += w;
@@ -816,7 +1050,28 @@ export class Sim {
       }
       const gain = neutral + enemyScore;
       if (gain < 4) continue;
-      let score = gain - own * 0.55 - outside * 4 + (D * 0.8 + W * 0.5) * 0.012;
+      // Strategic value: enclosing a rival capital can topple the whole country, and carving
+      // into enemy land can sever large regions from their capital (supply collapse).
+      let capitalBonus = 0;
+      for (const e of this.players) {
+        if (!e.alive || e === b) continue;
+        const rx = e.capX - b.x, ry = e.capY - b.y;
+        const fwd = rx * dirX + ry * dirY;
+        const lat = (rx * perpX + ry * perpY) * side;
+        if (lat < -4 || lat > W * 1.02 || fwd < bd - 18) continue;
+        const t = clamp(lat / Math.max(1, W), 0, 1);
+        const phi = Math.acos(1 - 2 * t);
+        const bound = bd + D * 0.92 * Math.sin(phi) + 16;
+        if (fwd <= bound) {
+          const cb = 4.5 + ai.aggression * 7 + ai.prediction * 2 + Math.min(5, (e.cells || 0) / 400);
+          if (cb > capitalBonus) capitalBonus = cb;
+        }
+      }
+      // A loop whose interior is mostly enemy cells is slicing a narrow enemy strip/corridor —
+      // exactly the kind of cut that severs a large region from the rival capital.
+      const corridorBonus = (enemy >= 3 && own === 0 && neutral <= 2) ? 1.2 + ai.aggression * 2.6 : 0;
+      const supplyBonus = enemy * (0.12 + ai.aggression * 0.28) + capitalBonus + corridorBonus;
+      let score = gain + supplyBonus - own * 0.55 - outside * 4 + (D * 0.8 + W * 0.5) * 0.012;
       if (enemy > neutral && b.energy < 35) score -= 4;
       if (ai.profile === 'adventurer') score *= 1.06;
       // Mild preference for loops nearer the middle (land on the rim gets eroded).
@@ -837,6 +1092,20 @@ export class Sim {
     const maxTrailT = 7.6 + ai.edgeCare * 2.9 + (ai.reach > 250 ? 1.5 : 0);
     const budget = Math.min(3000, (880 + ai.edgeCare * 900) * energyScale + best.D * 0.55 + best.W * 0.45);
     return { wps: best.wps, budget, maxTrailT };
+  }
+
+  /* Any rival's live exposed trail close to our capital is a real siege/supply threat. */
+  _botCapitalThreat(b) {
+    const radius = TUNING.CAPITAL_SIEGE_R + 30;
+    let best = null, bestD = radius + 1;
+    for (const e of this.players) {
+      if (!e.alive || e === b || e.trail.length < 2) continue;
+      if (b.capX < e.trailMinX - radius || b.capX > e.trailMaxX + radius ||
+        b.capY < e.trailMinY - radius || b.capY > e.trailMaxY + radius) continue;
+      const d = this._distToTrail(b.capX, b.capY, e.trail, e);
+      if (d <= radius && d < bestD) { bestD = d; best = e; }
+    }
+    return best;
   }
 
   _botThink(b, R) {
@@ -879,6 +1148,20 @@ export class Sim {
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
       if (this.time < ai.cautionUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
       if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
+      // Just closed a loop: pause briefly on our own land so the next trail starts from a calm,
+      // clear heading instead of curling straight back over itself after the claim.
+      if (this.time < ai.postLandUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
+      // Defend our capital when a rival's exposed trail gets close enough to sever or capture it.
+      const capThreat = this._botCapitalThreat(b);
+      if (capThreat) {
+        const dT = hypot(capThreat.x - b.x, capThreat.y - b.y);
+        if (capThreat.trail.length >= 2 && b.energy > 22 && dT < 380 + ai.reach) {
+          ai.mode = 'cut'; ai.cutId = capThreat.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
+          ai.nextHuntT = this.time + 1.1;
+          return;
+        }
+        ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return;
+      }
       // A rival lurking right next to our land: wait on home land instead of stepping out.
       const lurkR = ai.profile === 'defender' ? 150 : 90;
       for (const e of this.players) {
@@ -907,6 +1190,9 @@ export class Sim {
           if (b._grudgeT > this.time && e.idx === b._grudgeIdx) score -= 90;
           if ((ai.profile === 'hunter' || ai.profile === 'opportunist') && e.cells >= leaderCells) score -= 45;
           if (ai.profile === 'defender' && dd < 260) score -= 20;
+          // High-value targets: big countries whose collapse would hurt, especially near their capital.
+          if (hypot(e.capX - b.x, e.capY - b.y) < ai.reach * 1.6 + 220) score -= 28;
+          if (e.cells > b.cells * 1.2) score -= 18;
           if (score < bestS) { bestS = score; target = e; }
         }
         if (target) {
@@ -952,7 +1238,8 @@ export class Sim {
       const speed = maxSpeed + boost;
       const nx = x + Math.cos(ang) * speed * sub;
       const ny = y + Math.sin(ang) * speed * sub;
-      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 2, 0)) {
+      // Keep the real tail-exclusion length (CUT_DIST + 2) while adding a radial safety margin.
+      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 2 - margin, 0)) {
         return { dist: traveled, clear: false, landed: false };
       }
       traveled += hypot(nx - x, ny - y);
@@ -1014,7 +1301,7 @@ export class Sim {
     if (b.trail.length < 1) return null;
     const target = this._nearestOwnCell(b, b.x, b.y, 128);
     if (!target.found) return null;
-    const tailFree = TUNING.CUT_DIST + 10;
+    const tailFree = TUNING.CUT_DIST + 5;
     const tr = b.trail, n = tr.length;
     const obs = [];
     let obsMinX = b.x, obsMaxX = b.x, obsMinY = b.y, obsMaxY = b.y;
@@ -1251,8 +1538,10 @@ export class Sim {
     const trailOn = b.trail.length > 0;
     if (trailOn) ai.wasTrail = true;
     else if (ai.wasTrail) {
-      // The loop closed or the trail was recalled: reset and plan again next think.
-      ai.wasTrail = false; ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.home = null; ai.route = null;
+      // The loop closed or the trail was recalled: reset, settle briefly on own land, then plan again.
+      ai.wasTrail = false; ai.planActive = false; ai.mode = onHomeNow ? 'rest' : 'land';
+      ai.wps = null; ai.home = null; ai.route = null;
+      ai.postLandUntil = this.time + 0.32;
     }
     if (!trailOn) ai.route = null;
     if (ai.mode === 'rest' && !onHomeNow) ai.mode = 'home';
@@ -1268,6 +1557,11 @@ export class Sim {
           if (!e.alive || e === b) continue;
           if (e.x < b.trailMinX - 115 || e.x > b.trailMaxX + 115 || e.y < b.trailMinY - 115 || e.y > b.trailMaxY + 115) continue;
           if (this._distToTrail(e.x, e.y, b.trail, b) < 80 + ai.prediction * 55) { danger = true; break; }
+        }
+        // An enemy trail near our capital also means it is time to come home and defend.
+        if (!danger) {
+          const threat = this._botCapitalThreat(b);
+          if (threat && !(ai.mode === 'cut' && ai.cutId === threat.id)) danger = true;
         }
         if (danger) {
           // No shield can save an exposed trail now: abort the loop and sprint home immediately.
@@ -1618,6 +1912,9 @@ export class Sim {
     // Solo/local runs never drain the network change set; keep its memory bounded.
     if (this.changed.size > 30000) this.changed.clear();
 
+    // Measurable capital-siege tracking (used for the defence stat/medal).
+    this._updateCapitalThreats(dt);
+
     // Alive count and round end.
     const alive = this.players.filter((p) => p.alive);
     this.aliveCount = alive.length;
@@ -1888,13 +2185,20 @@ export class Sim {
     // Flood each enclosed hole (inside the storm ring) to claim every cell it contains.
     const gained = [];
     const lostBy = new Map();
+    const lostCellsBy = new Map();
     const addGain = (i) => {
       if (o[i] === my) return;
       const gx = i % N, gy = (i / N) | 0;
       const x = cellX(gx), y = cellY(gy);
       if (x * x + y * y > Rlim2) return;
       gained.push(i);
-      if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
+      const ow = o[i];
+      if (ow > 0) {
+        lostBy.set(ow, (lostBy.get(ow) || 0) + 1);
+        let arr = lostCellsBy.get(ow);
+        if (!arr) { arr = []; lostCellsBy.set(ow, arr); }
+        arr.push(i);
+      }
     };
     if (!this._queue || this._queue.length < 8192) this._queue = new Int32Array(8192);
     let q = this._queue;
@@ -1944,10 +2248,16 @@ export class Sim {
     if (cells === 0) { this._clearTrail(p); return; }
     let stolen = 0;
     const changed = this.changed;
+    const capturedCaps = new Set();
     for (let g = 0; g < gained.length; g++) {
       const i = gained[g];
       const prevOwner = o[i];
-      if (prevOwner > 0) { this.counts[prevOwner]--; stolen++; }
+      if (prevOwner > 0) {
+        this.counts[prevOwner]--;
+        stolen++;
+        const pv = this.players[prevOwner - 1];
+        if (pv && i === this._capitalCell(pv)) capturedCaps.add(prevOwner);
+      }
       o[i] = my;
       this.counts[my]++;
       changed.add(i);
@@ -1992,9 +2302,19 @@ export class Sim {
     });
     p._idleX = p.x; p._idleY = p.y;
     this._clearTrail(p);
+    // Resolve every damaged country after the ownership transfer is complete. A captured capital
+    // falls and its remaining land becomes neutral; otherwise severed regions collapse to neutral
+    // without being counted as stolen cells or energy for the attacker.
     for (const vIdx of lostBy.keys()) {
       const v = this.players[vIdx - 1];
-      if (v && v.alive && this.counts[vIdx] <= 0) this._eliminate(v, p, 'annexed');
+      if (!v) continue;
+      if (capturedCaps.has(vIdx)) {
+        if (v.alive) this._captureCapital(v, p);
+        continue;
+      }
+      if (!v.alive) continue;
+      if (this.counts[vIdx] <= 0) { this._eliminate(v, p, 'annexed'); continue; }
+      this._enforceSupply(vIdx, p, 'supply', lostCellsBy.get(vIdx) || null);
     }
     this._refreshShares();
   }
@@ -2345,23 +2665,48 @@ export class Sim {
     }
   }
 
+  /* Storm erosion: the radius only ever shrinks, so only the newly exposed annulus is scanned
+   * instead of the full 1600×1600 grid. Lost rim cells feed the same supply-line rule. */
   _erodeStorm(R) {
     const o = this.owner, changed = this.changed;
+    const prevR = Math.max(R, Number.isFinite(this._erodeR) ? this._erodeR : R);
+    this._erodeR = R;
+    if (prevR <= 0 || R >= prevR) return;
     const lost = new Map();
-    const R2 = R * R;
-    for (let gy = 0; gy < N; gy++) {
+    const lostCellsBy = new Map();
+    const R2 = R * R, outer2 = prevR * prevR;
+    const step = CELL;
+    const gy0 = clamp(Math.floor((-prevR + HALF) / step), 0, N - 1);
+    const gy1 = clamp(Math.ceil((prevR + HALF) / step), 0, N - 1);
+    for (let gy = gy0; gy <= gy1; gy++) {
       const y = cellY(gy), y2 = y * y;
+      if (y2 > outer2) continue;
+      const xo = Math.sqrt(Math.max(0, outer2 - y2));
+      const xi = y2 < R2 ? Math.sqrt(Math.max(0, R2 - y2)) : 0;
       const row = gy * N;
-      for (let gx = 0; gx < N; gx++) {
-        const i = row + gx;
-        const ow = o[i];
+      // Right side then left side of the annulus.
+      let gx0 = clamp(Math.floor((xi + HALF) / step), 0, N - 1);
+      let gx1 = clamp(Math.ceil((xo + HALF) / step), 0, N - 1);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const i = row + gx, ow = o[i];
         if (ow === 0) continue;
         const x = cellX(gx);
         if (x * x + y2 > R2) {
-          o[i] = 0;
-          this.counts[ow]--;
+          o[i] = 0; this.counts[ow]--; changed.add(i);
           lost.set(ow, (lost.get(ow) || 0) + 1);
-          changed.add(i);
+          let arr = lostCellsBy.get(ow); if (!arr) { arr = []; lostCellsBy.set(ow, arr); } arr.push(i);
+        }
+      }
+      gx0 = clamp(Math.floor((-xo + HALF) / step), 0, N - 1);
+      gx1 = clamp(Math.ceil((-xi + HALF) / step), 0, N - 1);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const i = row + gx, ow = o[i];
+        if (ow === 0) continue;
+        const x = cellX(gx);
+        if (x * x + y2 > R2) {
+          o[i] = 0; this.counts[ow]--; changed.add(i);
+          lost.set(ow, (lost.get(ow) || 0) + 1);
+          let arr = lostCellsBy.get(ow); if (!arr) { arr = []; lostCellsBy.set(ow, arr); } arr.push(i);
         }
       }
     }
@@ -2371,22 +2716,30 @@ export class Sim {
       if (!v) continue;
       v.cells = this.counts[vIdx];
     }
-    this._refreshShares();
     for (const vIdx of lost.keys()) {
       const v = this.players[vIdx - 1];
-      if (v && v.alive && v.cells <= 0) this._eliminate(v, null, 'storm');
+      if (!v || !v.alive) continue;
+      if (this.counts[vIdx] <= 0) { this._eliminate(v, null, 'storm'); continue; }
+      this._enforceSupply(vIdx, null, 'storm', lostCellsBy.get(vIdx) || null);
     }
+    this._refreshShares();
   }
 
   _blast(x, y, r, attacker, cause = 'meteor') {
     const o = this.owner, changed = this.changed;
     const r2 = r * r;
     const lost = new Map();
-    for (let gy = 0; gy < N; gy++) {
+    const lostCellsBy = new Map();
+    const gy0 = clamp(Math.floor((y - r + HALF) / CELL), 0, N - 1);
+    const gy1 = clamp(Math.ceil((y + r + HALF) / CELL), 0, N - 1);
+    for (let gy = gy0; gy <= gy1; gy++) {
       const dy = cellY(gy) - y, dy2 = dy * dy;
       if (dy2 > r2) continue;
+      const xo = Math.sqrt(Math.max(0, r2 - dy2));
+      const gx0 = clamp(Math.floor((x - xo + HALF) / CELL), 0, N - 1);
+      const gx1 = clamp(Math.ceil((x + xo + HALF) / CELL), 0, N - 1);
       const row = gy * N;
-      for (let gx = 0; gx < N; gx++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
         const i = row + gx;
         const ow = o[i];
         if (ow === 0) continue;
@@ -2395,6 +2748,7 @@ export class Sim {
         o[i] = 0;
         this.counts[ow]--;
         lost.set(ow, (lost.get(ow) || 0) + 1);
+        let arr = lostCellsBy.get(ow); if (!arr) { arr = []; lostCellsBy.set(ow, arr); } arr.push(i);
         changed.add(i);
       }
     }
@@ -2404,11 +2758,13 @@ export class Sim {
       if (!v) continue;
       v.cells = this.counts[vIdx];
     }
-    this._refreshShares();
     for (const vIdx of lost.keys()) {
       const v = this.players[vIdx - 1];
-      if (v && v.alive && v.cells <= 0) this._eliminate(v, attacker, cause);
+      if (!v || !v.alive) continue;
+      if (this.counts[vIdx] <= 0) { this._eliminate(v, attacker, cause); continue; }
+      this._enforceSupply(vIdx, null, cause, lostCellsBy.get(vIdx) || null);
     }
+    this._refreshShares();
   }
 
   _damage(p, amount, attacker, cause) {
@@ -2417,14 +2773,74 @@ export class Sim {
     p.energyLost += amount;
   }
 
+  /* Wipe every remaining cell of an eliminated flag to neutral, returning compact row-runs
+   * (used for fade effects and never counted as stolen land or claim energy). */
+  _neutralizeLand(victim) {
+    const o = this.owner, changed = this.changed, idx = victim.idx;
+    const runs = [];
+    let cells = 0, sumGX = 0, sumGY = 0;
+    let minX = N, maxX = -1, minY = N, maxY = -1;
+    for (let gy = 0; gy < N; gy++) {
+      const row = gy * N;
+      let runStart = -1;
+      for (let gx = 0; gx < N; gx++) {
+        const i = row + gx;
+        if (o[i] === idx) {
+          o[i] = 0; changed.add(i);
+          if (runStart < 0) runStart = gx;
+        } else if (runStart >= 0) {
+          const len = gx - runStart;
+          runs.push(gy, runStart, len);
+          cells += len; sumGX += (runStart + (len - 1) * 0.5) * len; sumGY += gy * len;
+          if (runStart < minX) minX = runStart; if (gx - 1 > maxX) maxX = gx - 1;
+          if (gy < minY) minY = gy; if (gy > maxY) maxY = gy;
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) {
+        const len = N - runStart;
+        runs.push(gy, runStart, len);
+        cells += len; sumGX += (runStart + (len - 1) * 0.5) * len; sumGY += gy * len;
+        if (runStart < minX) minX = runStart; if (N - 1 > maxX) maxX = N - 1;
+        if (gy < minY) minY = gy; if (gy > maxY) maxY = gy;
+      }
+    }
+    if (!cells) return { runs: [], cells: 0, x: victim.capX, y: victim.capY, r: 0 };
+    const cx = (sumGX / cells + 0.5) * CELL - HALF;
+    const cy = (sumGY / cells + 0.5) * CELL - HALF;
+    const rx = Math.max(Math.abs(cx - (minX * CELL - HALF)), Math.abs(cx - ((maxX + 1) * CELL - HALF)));
+    const ry = Math.max(Math.abs(cy - (minY * CELL - HALF)), Math.abs(cy - ((maxY + 1) * CELL - HALF)));
+    return { runs, cells, x: cx, y: cy, r: Math.hypot(rx, ry) };
+  }
+
+  /* A legal claim that encloses the capital cell topples the country: the attacker keeps only
+   * the enclosed area they actually claimed, while all remaining land of the victim turns neutral. */
+  _captureCapital(victim, attacker) {
+    if (!victim.alive) return 0;
+    const capX = victim.capX, capY = victim.capY;
+    const oldCountry = victim.country, oldName = victim.name;
+    if (attacker && attacker.alive) attacker.capitalsCaptured = (attacker.capitalsCaptured || 0) + 1;
+    const rest = this._eliminate(victim, attacker, 'capital_captured');
+    this.emit({
+      type: 'capitalCaptured', id: victim.id,
+      by: attacker ? attacker.id : null,
+      x: capX, y: capY, oldX: capX, oldY: capY,
+      runs: rest ? rest.runs : [], cells: rest ? rest.cells : 0, place: victim.place,
+      country: oldCountry, name: oldName,
+      byCountry: attacker ? attacker.country : '', byName: attacker ? attacker.name : '',
+    });
+    return rest ? rest.cells : 0;
+  }
+
   _eliminate(victim, attacker, cause) {
-    if (!victim.alive) return;
+    if (!victim.alive) return null;
     const aliveBefore = this.players.filter((p) => p.alive).length;
     const killer = attacker && attacker !== victim ? attacker : null;
     victim.eliminatedBy = killer ? killer.id : null;
     victim.eliminatedByName = killer ? killer.name : '';
     victim.eliminatedByCountry = killer ? killer.country : '';
     victim.eliminatedCause = cause || (killer ? 'annexed' : 'zone');
+    victim._capThreatBy = 0; victim._capThreatStart = 0; victim._capThreatUntil = 0; victim._capThreatConfirmed = false;
     let wasLeader = true;
     for (const q of this.players) {
       if (q !== victim && q.alive && q.cells > victim.cells) { wasLeader = false; break; }
@@ -2433,11 +2849,11 @@ export class Sim {
       killer.kills++;
       if (wasLeader) killer.leaderKills = (killer.leaderKills || 0) + 1;
     }
-    // Resolve Rivalry challenges aimed at this victim: direct cut/annex by the challenger completes it;
-    // elimination by anyone else ends it with no penalty (but starts the normal cooldown).
+    // Resolve Rivalry challenges aimed at this victim: direct cut/annex/capital capture by the
+    // challenger completes it; elimination by anyone else ends it with no penalty.
     for (const q of this.players) {
       if (!q.alive || !q.rivalry || q.rivalry.targetId !== victim.id) continue;
-      if (q === killer && (cause === 'cut' || cause === 'annexed')) this._completeRivalry(q, cause);
+      if (q === killer && (cause === 'cut' || cause === 'annexed' || cause === 'capital_captured')) this._completeRivalry(q, cause);
       else this._endRivalry(q, 'targetGone');
     }
     if (victim.rivalry) this._endRivalry(victim, 'failed');
@@ -2448,8 +2864,7 @@ export class Sim {
     victim.dashTime = 0; victim.shield = 0; victim.aegis = 0;
     this._clearTrail(victim);
     // Any land still registered to the victim becomes neutral.
-    const o = this.owner;
-    for (let i = 0; i < NN; i++) if (o[i] === victim.idx) { o[i] = 0; this.changed.add(i); }
+    const neutral = this._neutralizeLand(victim);
     this.counts[victim.idx] = 0;
     victim.cells = 0;
     this._refreshShares();
@@ -2460,6 +2875,58 @@ export class Sim {
       wasLeader, leaderKill: !!(killer && wasLeader),
       x: victim.x, y: victim.y, place: victim.place, country: victim.country, name: victim.name,
     });
+    return neutral;
+  }
+
+  /* Measurable capital defence: an enemy trail lingers near our capital, then disappears without
+   * the capital falling. Tracked with the same public state every player already sees. */
+  _updateCapitalThreats(dt) {
+    this._threatT -= dt;
+    if (this._threatT > 0) return;
+    this._threatT = 0.2;
+    const now = this.time, radius = TUNING.CAPITAL_SIEGE_R;
+    for (const v of this.players) {
+      if (!v.alive) continue;
+      if (v._capThreatBy) {
+        const by = this.players[v._capThreatBy - 1];
+        let still = false;
+        if (by && by.alive && by.trail.length >= 2 &&
+          v.capX >= by.trailMinX - radius && v.capX <= by.trailMaxX + radius &&
+          v.capY >= by.trailMinY - radius && v.capY <= by.trailMaxY + radius) {
+          if (this._distToTrail(v.capX, v.capY, by.trail, by) <= radius) still = true;
+        }
+        if (still) {
+          v._capThreatConfirmed = true;
+          v._capThreatUntil = now + 0.45;
+          continue;
+        }
+        // Keep the episode alive briefly so a flickering trail does not split one siege into many.
+        if (now < (v._capThreatUntil || 0)) continue;
+        const dur = now - (v._capThreatStart || now);
+        if (v._capThreatConfirmed && dur >= 0.3 && this.owner[v.capGy * N + v.capGx] === v.idx) {
+          v.capitalDefenses = (v.capitalDefenses || 0) + 1;
+          this.emit({
+            type: 'capitalDefended', id: v.id, by: by ? by.id : null, x: v.capX, y: v.capY,
+            country: v.country, byCountry: by ? by.country : '', byName: by ? by.name : '',
+          });
+        }
+        v._capThreatBy = 0; v._capThreatStart = 0; v._capThreatUntil = 0; v._capThreatConfirmed = false;
+      }
+      let threat = null, td = radius + 1;
+      for (const e of this.players) {
+        if (!e.alive || e === v || e.trail.length < 2) continue;
+        if (v.capX < e.trailMinX - radius || v.capX > e.trailMaxX + radius ||
+          v.capY < e.trailMinY - radius || v.capY > e.trailMaxY + radius) continue;
+        const d = this._distToTrail(v.capX, v.capY, e.trail, e);
+        if (d <= radius && d < td) { td = d; threat = e; }
+      }
+      if (threat) {
+        v._capThreatBy = threat.idx;
+        v._capThreatStart = now;
+        v._capThreatUntil = now + 0.45;
+        v._capThreatConfirmed = false;
+      }
+    }
   }
 
   _endRound(reason, winnerId) {

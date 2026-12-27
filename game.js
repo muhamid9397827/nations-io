@@ -126,7 +126,10 @@ function loadPlayerToken() {
 }
 const DEFAULT_PROFILE = {
   name: '', country: 'sy', lang: 'ar', sound: true, difficulty: 'normal',
-  stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0 }, server: '',
+  stats: {
+    wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0,
+    capitalsCaptured: 0, supplyCuts: 0, collapsedCells: 0, biggestCollapse: 0, capitalDefenses: 0,
+  }, server: '',
   countryRecords: {},
 };
 /* Medal catalog: keys match the medal_* translation strings; icons reuse the result-screen set. */
@@ -141,6 +144,9 @@ const MEDAL_DEFS = [
   { key: 'frontier', icon: 'M5 3v18h2v-7h10l-2-5 2-4H7V3H5zm4 4h6l-1 2 1 2H9V7z' },
   { key: 'leaderhunter', icon: 'M12 2a10 10 0 100 20 10 10 0 000-20zm0 4a6 6 0 110 12 6 6 0 010-12zm0 4a2 2 0 100 4 2 2 0 000-4z' },
   { key: 'siege', icon: 'M3 21V9h4V5h4v4h2V5h4v4h4v12H3zm4-8v5h3v-5H7zm7 0v5h3v-5h-3z' },
+  { key: 'supplycutter', icon: 'M3 11h6.5l2.2-4.2L14 15l2-4h5v2h-3.8l-3 6-2.3-8.2L10.9 13H3v-2z' },
+  { key: 'conqueror', icon: 'M3 8l4.5 3L12 4l4.5 7L21 8l-1.5 10h-15L3 8zm3.6 8h10.8l.5-3.4-3.2 1.7L12 10.2l-2.7 4.1-3.2-1.7.5 3.4z' },
+  { key: 'guardian', icon: 'M12 2l8 3v6c0 5.25-3.4 9.74-8 11-4.6-1.26-8-5.75-8-11V5l8-3zm0 5l-1.5 3-3.3.5 2.4 2.3-.6 3.3 3-1.6 3 1.6-.6-3.3 2.4-2.3-3.3-.5L12 7z' },
 ];
 const MEDAL_BY_KEY = Object.fromEntries(MEDAL_DEFS.map((m) => [m.key, m]));
 function roundMedals(won, s) {
@@ -155,6 +161,9 @@ function roundMedals(won, s) {
   if ((s.cuts || 0) >= 2) list.push('cutter');
   if ((s.shieldBlocks || 0) >= 5) list.push('wall');
   if ((s.aliveTime || 0) >= 600) list.push('survivor');
+  if ((s.supplyCuts || 0) >= 1) list.push('supplycutter');
+  if ((s.capitalsCaptured || 0) >= 1) list.push('conqueror');
+  if ((s.capitalDefenses || 0) >= 1) list.push('guardian');
   return list;
 }
 function normalizeCountryRecord(raw) {
@@ -171,6 +180,11 @@ function normalizeCountryRecord(raw) {
     best: Math.max(0, Math.floor(Number(src.best) || 0)),
     bestLand: Math.max(0, Math.floor(Number(src.bestLand) || 0)),
     bestShare: clamp(Number(src.bestShare) || 0, 0, 1),
+    capitalsCaptured: Math.max(0, Math.floor(Number(src.capitalsCaptured) || 0)),
+    supplyCuts: Math.max(0, Math.floor(Number(src.supplyCuts) || 0)),
+    collapsedCells: Math.max(0, Math.floor(Number(src.collapsedCells) || 0)),
+    biggestCollapse: Math.max(0, Math.floor(Number(src.biggestCollapse) || 0)),
+    capitalDefenses: Math.max(0, Math.floor(Number(src.capitalDefenses) || 0)),
     medals,
   };
 }
@@ -218,6 +232,9 @@ function loadProfile() {
   out.stats.best = Math.max(0, Number(out.stats.best) || 0);
   out.stats.bestEnergy = Math.max(0, Number(out.stats.bestEnergy) || 0);
   out.stats.bestLand = Math.max(0, Number(out.stats.bestLand) || 0);
+  for (const k of ['capitalsCaptured', 'supplyCuts', 'collapsedCells', 'biggestCollapse', 'capitalDefenses']) {
+    out.stats[k] = Math.max(0, Math.floor(Number(out.stats[k]) || 0));
+  }
   const rawRecords = p.countryRecords && typeof p.countryRecords === 'object' && !Array.isArray(p.countryRecords) ? p.countryRecords : null;
   // Keep any per-country records that were already saved (including earlier migrated ones).
   // Legacy aggregate stats stay untouched as their own general record; never attribute them
@@ -690,6 +707,9 @@ function paintHud(s) {
   else if (self.overdrive > 0) extra = t('power_overdrive') + ' ' + self.overdrive.toFixed(1) + 's';
   else if (self.aegis > 0) extra = t('power_aegis') + ' ' + self.aegis.toFixed(1) + 's';
   if (hudCache.extra !== extra) { hudCache.extra = extra; R.hudExtra.textContent = extra; }
+  if (self.alive && s.capitalThreat) {
+    showRoundNotice('capthreat', `${flagTag(self.country)}<span>${esc(t('hudCapitalThreat'))}</span>`, 2600, 5000);
+  }
 
   const tm = fmtTime(s.timeLeft);
   if (hudCache.time !== tm) { hudCache.time = tm; R.hudTime.textContent = tm; }
@@ -810,7 +830,53 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
         }
         break;
       }
+      case 'collapse': {
+        const victimCountry = e.country || 'sy';
+        if (e.cause === 'supply') {
+          if (byMe) {
+            showRoundNotice('collapseBig', `<span>${esc(t('noticeCollapse', { n: e.cells || 0 }))}</span>`, 2600, 2800);
+          } else if (mine) {
+            showRoundNotice('collapseOwn', `<span>${esc(t('noticeCollapseOwn', { n: e.cells || 0 }))}</span>`, 3200, 2200);
+            addFeed(esc(t('feedCollapseOwn', { n: e.cells || 0 })), 'bad');
+          } else if ((e.cells || 0) >= 500) {
+            addFeed(`${flagTag(victimCountry)} ${esc(t('feedCollapseOther', { name: e.name || '?', country: countryName(victimCountry, lang), n: e.cells || 0 }))}`, '');
+          }
+        } else if (mine) {
+          showRoundNotice('collapseOwn', `<span>${esc(t('noticeCollapseOwn', { n: e.cells || 0 }))}</span>`, 3000, 5000);
+          addFeed(esc(t('feedCollapseOwn', { n: e.cells || 0 })), 'bad');
+        } else if ((e.cells || 0) >= 500) {
+          addFeed(`${flagTag(victimCountry)} ${esc(t('feedCollapseOther', { name: e.name || '?', country: countryName(victimCountry, lang), n: e.cells || 0 }))}`, '');
+        }
+        break;
+      }
+      case 'supplyCut': {
+        const victimCountry = e.country || 'sy';
+        const victimCountryName = countryName(victimCountry, lang);
+        if (byMe) {
+          showRoundNotice('supplycut', `${flagTag(victimCountry)}<span>${esc(t('noticeSupplyCut', { country: victimCountryName }))}</span>`, 2800, 3000);
+          addFeed(`${flagTag(victimCountry)} ${esc(t('feedSupplyCut', { name: e.name || '?', country: victimCountryName }))}`, 'self');
+        }
+        break;
+      }
+      case 'capitalCaptured': {
+        const atkCountry = e.byCountry || 'sy';
+        const vicCountry = e.country || 'sy';
+        const atkName = e.byName || '?';
+        const vicName = e.name || '?';
+        const atkCName = countryName(atkCountry, lang);
+        const vicCName = countryName(vicCountry, lang);
+        if (e.by) {
+          showRoundNotice('capitaldown', `${flagTag(atkCountry)}<span>${esc(t('noticeCapitalDown', { attacker: atkCName, victim: vicCName }))}</span>`, 3400, 1200);
+          addFeed(`${flagTag(vicCountry)} ${esc(t('feedCapitalDown', { attacker: atkName, byCountry: atkCName, victim: vicName, country: vicCName }))}`, byMe ? 'self' : '');
+        }
+        break;
+      }
+      case 'capitalDefended': {
+        if (mine && e.by) showRoundNotice('capdefend', `<span>${esc(t('noticeCapitalDefended'))}</span>`, 2200, 9000);
+        break;
+      }
       case 'eliminate': {
+        if (e.cause === 'capital_captured') break; // capitalCaptured owns the notice/feed for this fall
         const victimName = String(e.name || '?');
         if (e.cause === 'self_cut') {
           if (mine) { addFeed(esc(t('feedSelfCut')), 'bad'); sfx.play('hurt'); }
@@ -1060,6 +1126,7 @@ function paintSoloHud() {
     timeLeft: Math.max(0, TUNING.END_TIME - sim.time), time: sim.time,
     twistId: sim.twistId, event: sim.event, radius: sim.radius,
     mapCells: sim.mapCells, drawing: !!(self && self.trail && self.trail.length > 0),
+    capitalThreat: renderer ? renderer.capitalThreat : null,
   });
 }
 
@@ -1107,12 +1174,30 @@ function recordRoundResult(d) {
   if (peak > rec.bestLand) rec.bestLand = peak;
   if (share > rec.bestShare) rec.bestShare = share;
   for (const key of medalsEarned) rec.medals[key] = (rec.medals[key] || 0) + 1;
+  // New capital / supply-line stats merge into the existing country record without touching old data.
+  const newStats = {
+    capitalsCaptured: Math.max(0, Math.round(Number(self.capitalsCaptured) || 0)),
+    supplyCuts: Math.max(0, Math.round(Number(self.supplyCuts) || 0)),
+    collapsedCells: Math.max(0, Math.round(Number(self.collapsedCells) || 0)),
+    biggestCollapse: Math.max(0, Math.round(Number(self.biggestCollapse) || 0)),
+    capitalDefenses: Math.max(0, Math.round(Number(self.capitalDefenses) || 0)),
+  };
+  rec.capitalsCaptured = (rec.capitalsCaptured || 0) + newStats.capitalsCaptured;
+  rec.supplyCuts = (rec.supplyCuts || 0) + newStats.supplyCuts;
+  rec.collapsedCells = (rec.collapsedCells || 0) + newStats.collapsedCells;
+  rec.biggestCollapse = Math.max(rec.biggestCollapse || 0, newStats.biggestCollapse);
+  rec.capitalDefenses = (rec.capitalDefenses || 0) + newStats.capitalDefenses;
   // Keep the old aggregate stats in sync for backward compatibility with existing local saves.
   const gs = profile.stats;
   gs.bestLand = Math.max(Number(gs.bestLand) || 0, peak);
   gs.matches = (Number(gs.matches) || 0) + 1;
   if (won) gs.wins = (Number(gs.wins) || 0) + 1;
   if (place > 0 && (!gs.best || place < gs.best)) gs.best = place;
+  gs.capitalsCaptured = (Number(gs.capitalsCaptured) || 0) + newStats.capitalsCaptured;
+  gs.supplyCuts = (Number(gs.supplyCuts) || 0) + newStats.supplyCuts;
+  gs.collapsedCells = (Number(gs.collapsedCells) || 0) + newStats.collapsedCells;
+  gs.biggestCollapse = Math.max(Number(gs.biggestCollapse) || 0, newStats.biggestCollapse);
+  gs.capitalDefenses = (Number(gs.capitalDefenses) || 0) + newStats.capitalDefenses;
   saveProfile();
   renderRecord();
   const notes = [];
@@ -1161,6 +1246,7 @@ function paintResult(d) {
     titleKey = 'eliminated';
     if (s.eliminatedCause === 'zone' || s.eliminatedCause === 'storm') sub = t('elimByStorm');
     else if (s.eliminatedCause === 'self_cut') sub = t('elimBySelfCut');
+    else if (hasEliminator && s.eliminatedCause === 'capital_captured') sub = t('elimByCapital', { country: elimCountryName });
     else if (hasEliminator && s.eliminatedCause === 'cut') sub = t('elimByCut', { name: elimName, country: elimCountryName });
     else if (hasEliminator) sub = t('elimByAnnexed', { name: elimName, country: elimCountryName });
     else sub = t('eliminatedDesc');
@@ -1176,7 +1262,8 @@ function paintResult(d) {
   let mainCountryId, mainName, mainTag, mainSub, mainPlace;
   if (eliminated) {
     if (hasEliminator) {
-      mainCountryId = elimCountryId; mainName = elimName; mainTag = t('eliminatorTag');
+      mainCountryId = elimCountryId; mainName = elimName;
+      mainTag = s.eliminatedCause === 'capital_captured' ? t('capitalCaptorTag') : t('eliminatorTag');
       mainSub = elimCountryName;
       mainPlace = elimPlayer && elimPlayer.place ? elimPlayer.place : null;
     } else {
@@ -1230,7 +1317,9 @@ function paintResult(d) {
         const who = s.eliminatedByName || '?';
         const msg = cause === 'cut'
           ? t('elimByCut', { name: who, country: countryName(c, lang) })
-          : t('elimByAnnexed', { name: who, country: countryName(c, lang) });
+          : cause === 'capital_captured'
+            ? t('elimByCapital', { country: countryName(c, lang) })
+            : t('elimByAnnexed', { name: who, country: countryName(c, lang) });
         elimHtml = `${flagTag(c)}<span>${esc(msg)}</span>`;
       } else {
         elimHtml = `<span>${esc(t('elimUnknown'))}</span>`;
@@ -1251,6 +1340,9 @@ function paintResult(d) {
     { label: t('statClaimed'), value: s.cellsClaimed || 0, cls: '' },
     { label: t('statStolen'), value: s.cellsStolen || 0, cls: '' },
     { label: t('statCuts'), value: s.cuts || 0, cls: '' },
+    { label: t('statCapitalsCaptured'), value: s.capitalsCaptured || 0, cls: 'gold' },
+    { label: t('statSupplyCuts'), value: s.supplyCuts || 0, cls: 'cyan' },
+    { label: t('statCollapsed'), value: s.collapsedCells || 0, cls: '' },
     { label: t('statTime'), value: fmtTime(s.aliveTime || 0), cls: 'green' },
   ];
   R.resultStats.innerHTML = boxes.map((b) =>
@@ -1287,6 +1379,11 @@ function paintResult(d) {
       { label: t('moreBiggestClaim'), value: String(Math.round(s.biggestClaim || 0)) },
       { label: t('moreKills'), value: String(s.kills || 0) },
       { label: t('moreLeaderKills'), value: String(s.leaderKills || 0) },
+      { label: t('statCapitalsCaptured'), value: String(s.capitalsCaptured || 0) },
+      { label: t('statSupplyCuts'), value: String(s.supplyCuts || 0) },
+      { label: t('statCollapsed'), value: String(s.collapsedCells || 0) },
+      { label: t('statBiggestCollapse'), value: String(s.biggestCollapse || 0) },
+      { label: t('statCapitalDefenses'), value: String(s.capitalDefenses || 0) },
     ];
     R.resultMoreGrid.innerHTML = extraItems.map((it) =>
       `<div class="more-stat">${it.flag ? flagTag(it.flag) : ''}<div><span>${esc(it.label)}</span><b>${esc(String(it.value))}</b></div></div>`
@@ -1459,7 +1556,7 @@ const mp = {
   inGame: false, ended: false,
   seed: 1, twistId: 'energyRush', time: 0, radius: 900, state: 'lobby',
   players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
-  grid: null, trails: new Map(), mapCells: 0, rivalries: [],
+  grid: null, trails: new Map(), mapCells: 0, rivalries: [], capitals: new Map(),
   snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null, roundRecorded: false,
 };
 
@@ -1547,7 +1644,7 @@ function mpLeaveRoom() {
   mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.roundTime = TUNING.END_TIME;
   mp.players = []; mp.playerMap = new Map(); mp.orbs = new Map();
   mp.powerups = []; mp.meteors = []; mp.event = null; mp.snaps = []; mp.inputAcc = 0;
-  mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = [];
+  mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = []; mp.capitals = new Map();
   mp.autoJoin = null;
   setMpError('', 'connect');
   setMpError('', 'lobby');
@@ -1764,7 +1861,7 @@ function onMpRoom(room) {
     mode = 'attract';
     mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
     mp.orbs = new Map(); mp.powerups = []; mp.meteors = []; mp.event = null;
-    mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = [];
+    mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = []; mp.capitals = new Map();
     resetHudCache();
     lastTwistId = null;
     if (!attractSim || attractSim.state === 'ended') newAttractSim(); else renderer.reset(attractSim.seed);
@@ -1804,6 +1901,10 @@ function applyFullSnap(full, now) {
   } else mp.grid = null;
   mp.trails = decodeTrails(full.trails);
   mp.rivalries = Array.isArray(full.rivalries) ? full.rivalries : [];
+  mp.capitals = new Map();
+  for (const a of full.capitals || []) {
+    if (Array.isArray(a) && a.length >= 3) mp.capitals.set(String(a[0]), { x: Number(a[1]) || 0, y: Number(a[2]) || 0 });
+  }
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps = [{ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId }];
 }
@@ -1862,6 +1963,12 @@ function onMpSnap(msg) {
   }
   if (msg.trails) mp.trails = decodeTrails(msg.trails);
   if (Array.isArray(msg.rivalries)) mp.rivalries = msg.rivalries;
+  if (Array.isArray(msg.capitals)) {
+    if (!mp.capitals) mp.capitals = new Map();
+    for (const a of msg.capitals) {
+      if (Array.isArray(a) && a.length >= 3) mp.capitals.set(String(a[0]), { x: Number(a[1]) || 0, y: Number(a[2]) || 0 });
+    }
+  }
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps.push({ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId });
   if (mp.snaps.length > 24) mp.snaps.splice(0, mp.snaps.length - 24);
@@ -1909,6 +2016,12 @@ function buildMpScene(now) {
     meteors = mp.meteors.map((m) => (m.hit ? m : { ...m, timer: Math.max(0, (m.timer || 0) - elapsed) }));
   }
   const territory = mp.grid ? { owner: mp.grid } : null;
+  if (mp.capitals && mp.capitals.size) {
+    scenePlayers = scenePlayers.map((p) => {
+      const c = mp.capitals.get(String(p.id));
+      return c ? { ...p, capitalX: c.x, capitalY: c.y } : p;
+    });
+  }
   return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event, territory, trailMap: mp.trails, mapCells: mp.mapCells, rivalries: mp.rivalries };
 }
 
@@ -1934,6 +2047,7 @@ function updateMp(dt) {
       twistId: mp.twistId, event: scene.event, radius: scene.radius,
       mapCells: mp.mapCells,
       drawing: !!(selfScene && selfScene.alive && selfFlat && selfFlat.length > 0),
+      capitalThreat: renderer ? renderer.capitalThreat : null,
     });
   }
   renderer.renderMinimap(R.minimap, scene, mp.selfId);

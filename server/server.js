@@ -325,6 +325,7 @@ export function createGameServer(options = {}) {
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = sim.owner.slice();
+    room.capsSent = new Map(sim.players.map((p) => [String(p.id), `${Math.round(p.capX)},${Math.round(p.capY)}`]));
     room.tickAcc = 0; room.snapAcc = 0;
     room.lastTickAt = performance.now();
 
@@ -411,6 +412,8 @@ export function createGameServer(options = {}) {
       msg.territory = encodeTerritoryRLE(sim.owner);
       msg.territoryEncoding = 'rle';
       msg.gridN = GRID.N;
+      msg.capitals = sim.players.map((p) => [p.id, Math.round(p.capX), Math.round(p.capY)]);
+      room.capsSent = new Map(sim.players.map((p) => [String(p.id), `${Math.round(p.capX)},${Math.round(p.capY)}`]));
       room.orbsSent = new Map(sim.orbs.map((o) => [o.id, { x: o.x, y: o.y, lifeQ: o.temp ? Math.ceil(o.life * 4) : 0, type: o.type }]));
       room.terrSent = sim.owner.slice();
       sim.changed.clear();
@@ -423,6 +426,14 @@ export function createGameServer(options = {}) {
       if (orbsR.length) msg.orbsR = orbsR;
       const terr = [];
       if (diffTerritory(room, terr)) msg.terr = terr;
+      // Capitals are fixed except for rare natural relocation: only send changed coordinates.
+      const caps = [];
+      if (!room.capsSent) room.capsSent = new Map();
+      for (const p of sim.players) {
+        const id = String(p.id), x = Math.round(p.capX), y = Math.round(p.capY), key = `${x},${y}`;
+        if (room.capsSent.get(id) !== key) { room.capsSent.set(id, key); caps.push([p.id, x, y]); }
+      }
+      if (caps.length) msg.capitals = caps;
     }
     return msg;
   }
@@ -474,6 +485,7 @@ export function createGameServer(options = {}) {
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = null;
+    room.capsSent = null;
 
     const winnerId = sim.winnerId != null ? String(sim.winnerId) : null;
     const reason = sim.endReason || 'time';
@@ -489,6 +501,9 @@ export function createGameServer(options = {}) {
       orbsCollected: p.orbsCollected || 0, shieldBlocks: p.shieldBlocks || 0, dashes: p.dashes || 0,
       aliveTime: Math.round((p.aliveTime || 0) * 10) / 10,
       rivalryWins: p.rivalryWins || 0, biggestClaim: p.biggestClaim || 0, leaderKills: p.leaderKills || 0,
+      capitalsCaptured: p.capitalsCaptured || 0, supplyCuts: p.supplyCuts || 0,
+      collapsedCells: p.collapsedCells || 0, biggestCollapse: p.biggestCollapse || 0,
+      capitalDefenses: p.capitalDefenses || 0, capitalX: Math.round(p.capX || 0), capitalY: Math.round(p.capY || 0),
       stolenFrom: p.stolenFrom || {}, lostTo: p.lostTo || {},
       eliminatedBy: p.eliminatedBy || null, eliminatedByName: p.eliminatedByName || '',
       eliminatedByCountry: p.eliminatedByCountry || '', eliminatedCause: p.eliminatedCause || '',
@@ -535,6 +550,7 @@ export function createGameServer(options = {}) {
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = null;
+    room.capsSent = null;
     sendRoom(room);
   }
 

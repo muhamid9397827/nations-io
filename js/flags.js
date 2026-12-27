@@ -53,7 +53,20 @@ export const COUNTRIES = [
 export const COUNTRY_MAP = Object.fromEntries(COUNTRIES.map((c) => [c.id, c]));
 export const FLAG_IMAGES = {};
 
-/* Deterministic accent colour per country (used for trails, borders and the minimap). */
+/* Rich, harmonious land/identity colours (used for terrain, trails, borders and minimap).
+ * Hand-picked across the hue wheel so neighbouring countries read as distinct on the strategy map. */
+const COUNTRY_COLORS = {
+  sy: '#2F8F8A', sa: '#2E7D4F', eg: '#B88A2E', ae: '#2F6DB3', qa: '#7E3F78',
+  kw: '#3C8A6E', jo: '#A85E3E', lb: '#5C7A3A', iq: '#9A5A30', om: '#4E6FA8',
+  ma: '#A44A4A', dz: '#3E8A9A', tn: '#A06A3E', tr: '#9A3F5C', de: '#4A5D7A',
+  fr: '#3E5FA6', it: '#5C8A4C', es: '#B56A32', pt: '#2F7F6A', gb: '#7A4F8E',
+  nl: '#C06A2E', ch: '#8E3B3B', at: '#C05A68', pl: '#A84F6E', ro: '#4F7F8A',
+  gr: '#3F6FA0', ua: '#C29A32', ru: '#7A4A5C', se: '#3E7FA6', no: '#4A6A8A',
+  dk: '#A84A4A', fi: '#5A8FA8', us: '#3F5F9A', ca: '#B54A3E', br: '#3F8A4A',
+  mx: '#B06A3A', ar: '#4A8AA8', jp: '#B04A5A', kr: '#4A5FA8', cn: '#B04A3E',
+  in: '#C08A3A', pk: '#3F7A5A', id: '#A85A3A', ng: '#3E8A6A', ke: '#8A5A3A',
+  za: '#3F8A7A', au: '#B07A3A',
+};
 const COLOR_CACHE = {};
 const RGB_CACHE = {};
 function hslToRgb(h, s, l) {
@@ -72,13 +85,20 @@ function countryHue(id) {
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
   return h;
 }
+function hexRgb(hex) {
+  const h = hex.replace('#', '');
+  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
 export function countryRgb(id) {
-  if (!RGB_CACHE[id]) RGB_CACHE[id] = hslToRgb(countryHue(id), 84, 60);
-  return RGB_CACHE[id];
+  const key = COUNTRY_COLORS[id] ? id : 'sy';
+  if (!RGB_CACHE[key]) RGB_CACHE[key] = COUNTRY_COLORS[key] ? hexRgb(COUNTRY_COLORS[key]) : hslToRgb(countryHue(key), 62, 46);
+  return RGB_CACHE[key];
 }
 export function countryColor(id) {
-  if (!COLOR_CACHE[id]) COLOR_CACHE[id] = `hsl(${countryHue(id)}, 84%, 62%)`;
-  return COLOR_CACHE[id];
+  const key = COUNTRY_COLORS[id] ? id : 'sy';
+  if (!COLOR_CACHE[key]) COLOR_CACHE[key] = COUNTRY_COLORS[key] || `hsl(${countryHue(key)}, 62%, 46%)`;
+  return COLOR_CACHE[key];
 }
 
 export function flagPath(id) {

@@ -88,7 +88,7 @@ export class Sfx {
     const ctx = this.unlock();
     if (!ctx) return;
     const now = performance.now();
-    const throttle = { orb: 24, gold: 40, hit: 40, tick: 100, ui: 26, danger: 1400 }[name] || 0;
+    const throttle = { orb: 24, gold: 40, hit: 40, tick: 100, ui: 26, danger: 1400, capitalDown: 250, supplyCut: 120, collapse: 180 }[name] || 0;
     if (throttle && this.lastAt[name] && now - this.lastAt[name] < throttle) return;
     this.lastAt[name] = now;
     const combo = Math.min(8, Math.max(0, (opt.combo || 1) - 1));
@@ -192,6 +192,20 @@ export class Sfx {
       case 'rivalryDone':
         [0, 4, 7, 12, 16].forEach((st, i) => this._tone({ freq: NOTE(st), dur: 0.22, type: 'triangle', vol: 0.11, delay: i * 0.07 }));
         this._noise({ freq: 700, endFreq: 3200, dur: 0.3, vol: 0.06, delay: 0.03 });
+        break;
+      case 'supplyCut':
+        this._tone({ freq: 760, endFreq: 190, dur: 0.2, type: 'triangle', vol: 0.09 });
+        this._noise({ freq: 2600, endFreq: 420, dur: 0.24, vol: 0.14, q: 1.5 });
+        break;
+      case 'collapse':
+        this._noise({ freq: 340, endFreq: 70, dur: 0.5, vol: 0.2, filter: 'lowpass' });
+        this._tone({ freq: 120, endFreq: 46, dur: 0.46, type: 'sine', vol: 0.16 });
+        break;
+      case 'capitalDown':
+        this._tone({ freq: 520, endFreq: 260, dur: 0.18, type: 'triangle', vol: 0.13 });
+        this._tone({ freq: 260, endFreq: 86, dur: 0.34, type: 'sawtooth', vol: 0.1, lp: 1000, delay: 0.12 });
+        this._noise({ freq: 1500, endFreq: 120, dur: 0.55, vol: 0.22, filter: 'lowpass', delay: 0.08 });
+        this._tone({ freq: 98, endFreq: 42, dur: 0.5, type: 'sine', vol: 0.22, delay: 0.1 });
         break;
       default:
         this._tone({ freq: 500, dur: 0.06, type: 'triangle', vol: 0.06 });
