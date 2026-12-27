@@ -177,6 +177,42 @@ function makeTerrainTile(seed) {
   return c;
 }
 
+/* Rasterise each loaded SVG flag once into a 270×180 canvas (aspect ratio preserved, centred)
+ * so the waving-strip renderer and the collapsing-flag effect always sample a stable bitmap. */
+const FLAG_WAVE_CACHE = new Map();
+function flagSourceSize(src) {
+  if (!src) return null;
+  if (typeof src.getContext === 'function') {
+    const w = Number(src.width) || 0, h = Number(src.height) || 0;
+    return w > 0 && h > 0 ? { w, h } : null;
+  }
+  if (src.complete && src.naturalWidth > 0 && src.naturalHeight > 0) {
+    return { w: src.naturalWidth, h: src.naturalHeight };
+  }
+  return null;
+}
+function flagWaveCanvas(country) {
+  const key = FLAG_IMAGES[country] ? country : 'sy';
+  if (FLAG_WAVE_CACHE.has(key)) return FLAG_WAVE_CACHE.get(key);
+  const img = FLAG_IMAGES[key];
+  const dims = flagSourceSize(img);
+  if (!dims) return null;
+  const W = 270, H = 180;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  if (!x) return null;
+  x.imageSmoothingEnabled = true;
+  x.imageSmoothingQuality = 'high';
+  x.fillStyle = '#0a1626';
+  x.fillRect(0, 0, W, H);
+  const k = Math.min(W / dims.w, H / dims.h);
+  const dw = dims.w * k, dh = dims.h * k;
+  x.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  FLAG_WAVE_CACHE.set(key, c);
+  return c;
+}
+
 function makeOrbSprite(color, inner = '#ffffff') {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
@@ -543,6 +579,10 @@ export class Renderer {
 
   /* ---------------------------------------------------------- territory map */
 
+  _flagCanvas(country) {
+    return flagWaveCanvas(country);
+  }
+
   _terrainPattern() {
     if (this._terrainPatternCache) return this._terrainPatternCache;
     if (!this._terrainTile) this._terrainTile = makeTerrainTile(this.seedHash);
@@ -845,10 +885,11 @@ export class Renderer {
 
   /* ----------------------------------------------------------- capitals */
 
-  _drawWavingFlag(ctx, img, x, y, w, h, t, phase, alpha = 1) {
-    if (!img || !img.complete || !img.naturalWidth) return false;
+  _drawWavingFlag(ctx, src, x, y, w, h, t, phase, alpha = 1) {
+    const dims = flagSourceSize(src);
+    if (!dims) return false;
     const n = 9;
-    const iw = img.naturalWidth || 3, ih = img.naturalHeight || 2;
+    const iw = dims.w, ih = dims.h;
     ctx.save();
     ctx.globalAlpha *= alpha;
     for (let k = 0; k < n; k++) {
@@ -858,7 +899,7 @@ export class Renderer {
       const sx = u0 * iw, sw = Math.max(1, (u1 - u0) * iw);
       const dx = x + u0 * w + Math.sin(t * 2.3 + phase + um * 3.1) * w * 0.018;
       const dy = y + wave + lift + um * um * h * 0.05;
-      ctx.drawImage(img, sx, 0, sw, ih, dx, dy, w / n + 0.8, h);
+      ctx.drawImage(src, sx, 0, sw, ih, dx, dy, w / n + 0.8, h);
     }
     ctx.restore();
     return true;
@@ -873,7 +914,7 @@ export class Renderer {
     const cRight = rgbCss(mixRgb(rgb, [72, 88, 112], 0.48));
     const accent = rgbCss(rgb);
     const accentLight = rgbCss(mixRgb(rgb, [255, 255, 255], 0.45));
-    const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
+    const img = this._flagCanvas(country);
     const phase = opts.phase || 0;
     ctx.save();
     ctx.translate(X, Y);
@@ -1024,7 +1065,7 @@ export class Renderer {
       ctx.globalAlpha = alpha * 0.8;
       this._drawCastle(ctx, X, Y + k * k * 14 * s, s * (1 - k * 0.18), fx.country, t, { phase: k * 4, noFlag: true });
       ctx.restore();
-      const img = FLAG_IMAGES[fx.country] || FLAG_IMAGES.sy;
+      const img = this._flagCanvas(fx.country);
       const fw = 27 * s, fh = 17 * s;
       const fxX = X + Math.sin(k * 4.2) * 16 * s + k * 8 * s;
       const fyY = Y - 58 * s + k * k * 78 * s;

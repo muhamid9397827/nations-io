@@ -1216,7 +1216,7 @@ export class Sim {
   /* Simulate the real steering arc at the current/dash speed against the bot's own exposed trail.
    * New trail points are recorded along the simulated arc, so tight U-turns cannot pass by predicting
    * safe while the trail they are drawing catches up with them. Clear only if the whole horizon is safe. */
-  _botArcClear(b, ux, uy, useDash, horizon, margin = 3) {
+  _botArcClear(b, ux, uy, useDash, horizon, margin = 1) {
     const maxSpeed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
     const sub = 1 / 60;
     const target = Math.atan2(uy, ux);
@@ -1238,7 +1238,8 @@ export class Sim {
       const speed = maxSpeed + boost;
       const nx = x + Math.cos(ang) * speed * sub;
       const ny = y + Math.sin(ang) * speed * sub;
-      // Keep the real tail-exclusion length (CUT_DIST + 2) while adding a radial safety margin.
+      // Keep the real tail-exclusion length (CUT_DIST + 2): dist + extra = (17 + margin) + (2 - margin) = 19,
+      // while the radial threshold stays 1px above the real 17px rule (18px) without blocking straight motion.
       if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 2 - margin, 0)) {
         return { dist: traveled, clear: false, landed: false };
       }
@@ -1301,7 +1302,7 @@ export class Sim {
     if (b.trail.length < 1) return null;
     const target = this._nearestOwnCell(b, b.x, b.y, 128);
     if (!target.found) return null;
-    const tailFree = TUNING.CUT_DIST + 5;
+    const tailFree = TUNING.CUT_DIST + 2;
     const tr = b.trail, n = tr.length;
     const obs = [];
     let obsMinX = b.x, obsMaxX = b.x, obsMinY = b.y, obsMaxY = b.y;
