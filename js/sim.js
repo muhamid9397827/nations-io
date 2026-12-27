@@ -485,6 +485,8 @@ export class Sim {
       cutId: null,
       cutT: 0,
       cautionUntil: 0,
+      route: null,
+      routeRetryT: 0,
     };
   }
 
@@ -925,44 +927,304 @@ export class Sim {
     }
   }
 
+  /* Simulate the real steering arc at the current/dash speed against the bot's own exposed trail.
+   * New trail points are recorded along the simulated arc, so tight U-turns cannot pass by predicting
+   * safe while the trail they are drawing catches up with them. Clear only if the whole horizon is safe. */
+  _botArcClear(b, ux, uy, useDash, horizon, margin = 3) {
+    const maxSpeed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
+    const sub = 1 / 60;
+    const target = Math.atan2(uy, ux);
+    let x = b.x, y = b.y;
+    let ang = useDash ? target : b.angle;
+    let dashT = useDash ? TUNING.DASH_TIME : (b.dashTime || 0);
+    const trail = b.trail.slice();
+    let last = trail.length ? trail[trail.length - 1] : null;
+    let traveled = 0;
+    for (let step = 0; step < 80 && traveled < horizon; step++) {
+      if (step > 0) dashT = Math.max(0, dashT - sub);
+      let da = target - ang;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      const turnK = 1 - Math.exp(-TUNING.TURN_SMOOTH * sub);
+      const maxTurn = TUNING.STEER * sub * (dashT > 0 ? 0.65 : 1);
+      ang += clamp(da * turnK, -maxTurn, maxTurn);
+      const boost = dashT > 0 ? TUNING.DASH_IMPULSE * (dashT / TUNING.DASH_TIME) : 0;
+      const speed = maxSpeed + boost;
+      const nx = x + Math.cos(ang) * speed * sub;
+      const ny = y + Math.sin(ang) * speed * sub;
+      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 2, 0)) {
+        return { dist: traveled, clear: false, landed: false };
+      }
+      traveled += hypot(nx - x, ny - y);
+      x = nx; y = ny;
+      // Returning to owned land closes and clears the trail; nothing after that can self-cut.
+      if (this._ownerAt(x, y) === b.idx) return { dist: traveled, clear: true, landed: true };
+      if (!last) trail.push({ x, y });
+      else if (hypot(x - last.x, y - last.y) >= TUNING.TRAIL_STEP) trail.push({ x, y });
+      if (trail.length) last = trail[trail.length - 1];
+    }
+    return { dist: traveled, clear: true, landed: false };
+  }
+
   /* Pick a look-ahead steering direction that is safe for this bot's own exposed trail.
    * Simulates the real turning-rate arc and current/dash speed (turning radius aware). */
   _botSafeDir(b, dx, dy, trailOn, wantDash = false) {
-    if (!trailOn || b.trail.length < 2) return { x: dx, y: dy, dash: wantDash };
-    const sim = (ux, uy, useDash) => {
-      const maxSpeed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
-      const sub = 1 / 60;
-      const target = Math.atan2(uy, ux);
-      let x = b.x, y = b.y;
-      let ang = useDash ? target : b.angle;
-      let dashT = useDash ? TUNING.DASH_TIME : (b.dashTime || 0);
-      const horizon = useDash || dashT > 0 ? 150 : 100;
-      let traveled = 0;
-      for (let step = 0; step < 44 && traveled < horizon; step++) {
-        if (step > 0) dashT = Math.max(0, dashT - sub);
-        let da = target - ang;
-        while (da > Math.PI) da -= Math.PI * 2;
-        while (da < -Math.PI) da += Math.PI * 2;
-        const turnK = 1 - Math.exp(-TUNING.TURN_SMOOTH * sub);
-        const maxTurn = TUNING.STEER * sub * (dashT > 0 ? 0.65 : 1);
-        ang += clamp(da * turnK, -maxTurn, maxTurn);
-        const boost = dashT > 0 ? TUNING.DASH_IMPULSE * (dashT / TUNING.DASH_TIME) : 0;
-        const speed = maxSpeed + boost;
-        const nx = x + Math.cos(ang) * speed * sub;
-        const ny = y + Math.sin(ang) * speed * sub;
-        if (this._trailHitFromMove(b.trail, b.x, b.y, x, y, nx, ny, TUNING.CUT_DIST + 3, 2, 0)) return false;
-        traveled += hypot(nx - x, ny - y);
-        x = nx; y = ny;
-      }
-      return true;
-    };
+    if (!trailOn || b.trail.length < 1) return { x: dx, y: dy, dash: wantDash };
     const base = Math.atan2(dy, dx);
     const dirs = [[dx, dy]];
     const offs = [0.22, -0.22, 0.45, -0.45, 0.7, -0.7, 1.0, -1.0, 1.35, -1.35, 1.75, -1.75, 2.2, -2.2, 2.7, -2.7, Math.PI];
     for (const o of offs) dirs.push([Math.cos(base + o), Math.sin(base + o)]);
-    if (wantDash && sim(dirs[0][0], dirs[0][1], true)) return { x: dirs[0][0], y: dirs[0][1], dash: true };
+    const horizon = wantDash || (b.dashTime || 0) > 0 ? 150 : 100;
+    if (wantDash && this._botArcClear(b, dirs[0][0], dirs[0][1], true, horizon).clear) {
+      return { x: dirs[0][0], y: dirs[0][1], dash: true };
+    }
     // Dash is only allowed when the actual arc with dash speed is safe; otherwise steer without it.
-    for (const [ux, uy] of dirs) if (sim(ux, uy, false)) return { x: ux, y: uy, dash: false };
+    for (const [ux, uy] of dirs) {
+      if (this._botArcClear(b, ux, uy, false, horizon).clear) return { x: ux, y: uy, dash: false };
+    }
+    return null;
+  }
+
+  /* When no full-horizon arc is safe, choose the direction that survives the furthest before touching
+   * the trail. This only buys room to turn/replan; it never ignores a collision or moves the bot. */
+  _botEscapeDir(b, dx, dy, trailOn) {
+    if (!trailOn || b.trail.length < 1) return { x: dx, y: dy };
+    const base = Math.atan2(dy, dx);
+    const cand = [[dx, dy]];
+    for (let k = 0; k < 24; k++) {
+      const a = b.angle + (k * Math.PI) / 12;
+      cand.push([Math.cos(a), Math.sin(a)]);
+    }
+    let best = null, bestScore = -1e9;
+    for (const [ux, uy] of cand) {
+      // Emergency arcs use the exact collision distance (no extra bonus) but no ignored hits.
+      const info = this._botArcClear(b, ux, uy, false, 56, 0);
+      if (info.dist <= 0.25) continue;
+      const align = Math.cos(Math.atan2(uy, ux) - base);
+      const score = info.dist * 100 + align * 10 + (info.clear ? 10000 : 0);
+      if (score > bestScore) { bestScore = score; best = { x: ux, y: uy, dash: false }; }
+    }
+    return best;
+  }
+
+  /* Plan a collision-free return route around the bot's own exposed trail on a local grid.
+   * Only the older part of the trail is an obstacle (the adjacent tail is exempt in the real self-cut
+   * rule); owned land is the goal. The returned polyline is in real world coordinates. */
+  _botPlanReturn(b, R) {
+    if (b.trail.length < 1) return null;
+    const target = this._nearestOwnCell(b, b.x, b.y, 128);
+    if (!target.found) return null;
+    const tailFree = TUNING.CUT_DIST + 10;
+    const tr = b.trail, n = tr.length;
+    const obs = [];
+    let obsMinX = b.x, obsMaxX = b.x, obsMinY = b.y, obsMaxY = b.y;
+    let pathD = hypot(b.x - tr[n - 1].x, b.y - tr[n - 1].y);
+    for (let i = n - 1; i >= 1; i--) {
+      const A = tr[i - 1], B = tr[i];
+      const segLen = hypot(B.x - A.x, B.y - A.y);
+      const sA = pathD + segLen, sB = pathD;
+      if (sA > tailFree && segLen > 1e-6) {
+        let bx = B.x, by = B.y;
+        if (sB < tailFree) {
+          const f = clamp((tailFree - sB) / segLen, 0, 1);
+          bx = B.x + (A.x - B.x) * f; by = B.y + (A.y - B.y) * f;
+        }
+        obs.push([A.x, A.y, bx, by]);
+        if (A.x < obsMinX) obsMinX = A.x; else if (A.x > obsMaxX) obsMaxX = A.x;
+        if (A.y < obsMinY) obsMinY = A.y; else if (A.y > obsMaxY) obsMaxY = A.y;
+        if (bx < obsMinX) obsMinX = bx; else if (bx > obsMaxX) obsMaxX = bx;
+        if (by < obsMinY) obsMinY = by; else if (by > obsMaxY) obsMaxY = by;
+      }
+      pathD = sA;
+    }
+    let minX = Math.min(obsMinX, target.x) - 150;
+    let maxX = Math.max(obsMaxX, target.x) + 150;
+    let minY = Math.min(obsMinY, target.y) - 150;
+    let maxY = Math.max(obsMaxY, target.y) + 150;
+    const spanX = maxX - minX, spanY = maxY - minY;
+    let cell = 14;
+    const maxSpan = Math.max(spanX, spanY);
+    if (maxSpan / cell > 96) cell = Math.ceil(maxSpan / 96);
+    if (cell > 48) cell = 48;
+    const cols = Math.ceil(spanX / cell) + 1, rows = Math.ceil(spanY / cell) + 1;
+    if (cols < 3 || rows < 3 || cols * rows > 12000) return null;
+    const total = cols * rows;
+    const cellCX = (gx) => minX + (gx + 0.5) * cell;
+    const cellCY = (gy) => minY + (gy + 0.5) * cell;
+    const clr = TUNING.CUT_DIST + 8 + cell * 0.35;
+    const clr2 = clr * clr;
+    const limR = Math.max(40, R - 10), limR2 = limR * limR;
+    const blocked = new Uint8Array(total);
+    const goal = new Uint8Array(total);
+    const startGX = clamp(Math.floor((b.x - minX) / cell), 0, cols - 1);
+    const startGY = clamp(Math.floor((b.y - minY) / cell), 0, rows - 1);
+    const startIdx = startGY * cols + startGX;
+    for (let gy = 0; gy < rows; gy++) {
+      const cy = cellCY(gy);
+      const row = gy * cols;
+      for (let gx = 0; gx < cols; gx++) {
+        const cx = cellCX(gx), i = row + gx;
+        if (this._ownerAt(cx, cy) === b.idx) goal[i] = 1;
+        else if (cx * cx + cy * cy > limR2) blocked[i] = 1;
+      }
+    }
+    if (goal[startIdx]) return null;
+    // Block cells that come within a safe clearance of older exposed trail segments.
+    for (let oi = 0; oi < obs.length; oi++) {
+      const o = obs[oi];
+      const ax = o[0], ay = o[1], bx = o[2], by = o[3];
+      const len = hypot(bx - ax, by - ay);
+      const steps = Math.max(1, Math.ceil(len / (cell * 0.5)));
+      for (let s = 0; s <= steps; s++) {
+        const px = ax + (bx - ax) * s / steps, py = ay + (by - ay) * s / steps;
+        const gx0 = Math.max(0, Math.floor((px - clr - minX) / cell));
+        const gx1 = Math.min(cols - 1, Math.floor((px + clr - minX) / cell));
+        const gy0 = Math.max(0, Math.floor((py - clr - minY) / cell));
+        const gy1 = Math.min(rows - 1, Math.floor((py + clr - minY) / cell));
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const cy = cellCY(gy), row = gy * cols;
+          for (let gx = gx0; gx <= gx1; gx++) {
+            const i = row + gx;
+            if (goal[i] || blocked[i]) continue;
+            const cx = cellCX(gx);
+            if (pointSegDist2(cx, cy, ax, ay, bx, by) <= clr2) blocked[i] = 1;
+          }
+        }
+      }
+    }
+    // The immediate tail zone around the head is exempt in the real self-cut test: let the bot leave it.
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const gx = startGX + dx, gy = startGY + dy;
+        if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) continue;
+        const i = gy * cols + gx;
+        if (goal[i]) continue;
+        if (hypot(cellCX(gx) - b.x, cellCY(gy) - b.y) <= tailFree + cell * 1.25) blocked[i] = 0;
+      }
+    }
+    blocked[startIdx] = 0;
+    const tgx = clamp(Math.floor((target.x - minX) / cell), 0, cols - 1);
+    const tgy = clamp(Math.floor((target.y - minY) / cell), 0, rows - 1);
+    const tcx = cellCX(tgx), tcy = cellCY(tgy);
+    // A* over 8-connected grid cells.
+    const gScore = new Float32Array(total); gScore.fill(Infinity);
+    const fScore = new Float32Array(total); fScore.fill(Infinity);
+    const came = new Int32Array(total); came.fill(-1);
+    const closed = new Uint8Array(total);
+    const heap = [];
+    const less = (a, c) => fScore[a] < fScore[c] || (fScore[a] === fScore[c] && a < c);
+    const push = (i) => {
+      let k = heap.length;
+      heap.push(i);
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (!less(heap[k], heap[p])) break;
+        const tmp = heap[p]; heap[p] = heap[k]; heap[k] = tmp; k = p;
+      }
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        heap[0] = last;
+        let k = 0;
+        for (;;) {
+          const l = k * 2 + 1, r = l + 1;
+          let m = k;
+          if (l < heap.length && less(heap[l], heap[m])) m = l;
+          if (r < heap.length && less(heap[r], heap[m])) m = r;
+          if (m === k) break;
+          const tmp = heap[m]; heap[m] = heap[k]; heap[k] = tmp; k = m;
+        }
+      }
+      return top;
+    };
+    gScore[startIdx] = 0;
+    fScore[startIdx] = hypot(cellCX(startGX) - tcx, cellCY(startGY) - tcy) / cell;
+    push(startIdx);
+    const NDX = [1, -1, 0, 0, 1, 1, -1, -1], NDY = [0, 0, 1, -1, 1, -1, 1, -1];
+    let found = -1, expanded = 0;
+    while (heap.length && expanded < total) {
+      const cur = pop();
+      if (closed[cur]) continue;
+      closed[cur] = 1; expanded++;
+      if (goal[cur]) { found = cur; break; }
+      const cgx = cur % cols, cgy = (cur / cols) | 0;
+      for (let k = 0; k < 8; k++) {
+        const nx = cgx + NDX[k], ny = cgy + NDY[k];
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+        const ni = ny * cols + nx;
+        if (closed[ni] || blocked[ni]) continue;
+        if (k >= 4 && (blocked[cgy * cols + nx] || blocked[ny * cols + cgx])) continue;
+        const ng = gScore[cur] + (k >= 4 ? 1.41421356 : 1);
+        if (ng < gScore[ni]) {
+          gScore[ni] = ng; came[ni] = cur;
+          fScore[ni] = ng + hypot(cellCX(nx) - tcx, cellCY(ny) - tcy) / cell;
+          push(ni);
+        }
+      }
+    }
+    if (found < 0) return null;
+    const cells = [];
+    for (let i = found; i !== -1; i = came[i]) {
+      cells.push(i);
+      if (i === startIdx) break;
+      if (cells.length > total) return null;
+    }
+    cells.reverse();
+    if (cells.length < 2 || cells[0] !== startIdx) return null;
+    const pts = [];
+    for (let i = 1; i < cells.length; i++) {
+      pts.push({ x: cellCX(cells[i] % cols), y: cellCY((cells[i] / cols) | 0) });
+    }
+    // Smooth the grid steps into a few line-of-sight waypoints with real-trail clearance.
+    const lineClear = Math.max(TUNING.CUT_DIST + 5, clr - cell * 0.45);
+    const ld2 = lineClear * lineClear;
+    const clearLine = (x1, y1, x2, y2) => {
+      for (let oi = 0; oi < obs.length; oi++) {
+        const o = obs[oi];
+        if (segSegDist2(x1, y1, x2, y2, o[0], o[1], o[2], o[3]) <= ld2) return false;
+      }
+      return true;
+    };
+    const simple = [];
+    let ax = b.x, ay = b.y, idx = 0;
+    while (idx < pts.length) {
+      let pick = idx;
+      for (let j = pts.length - 1; j > idx; j--) {
+        if (clearLine(ax, ay, pts[j].x, pts[j].y)) { pick = j; break; }
+      }
+      const p = pts[pick];
+      simple.push(p);
+      ax = p.x; ay = p.y; idx = pick + 1;
+    }
+    if (!simple.length) return null;
+    const end = simple[simple.length - 1];
+    return { pts: simple, i: 0, t: this.time, gx: end.x, gy: end.y };
+  }
+
+  /* Follow the current return route when valid; otherwise plan a fresh one around the exposed trail. */
+  _botReturnGoal(b, R, forcePlan = false) {
+    const ai = b.bot;
+    const rt = ai.route;
+    if (rt) {
+      const stale = this.time - rt.t > 2.2 || this._ownerAt(rt.gx, rt.gy) !== b.idx;
+      if (stale || !rt.pts || !rt.pts.length) {
+        ai.route = null;
+      } else {
+        while (rt.i < rt.pts.length - 1 && hypot(rt.pts[rt.i].x - b.x, rt.pts[rt.i].y - b.y) < 16) rt.i++;
+        const wp = rt.pts[rt.i];
+        const atFinal = rt.i === rt.pts.length - 1 && hypot(wp.x - b.x, wp.y - b.y) < 16;
+        if (atFinal) ai.route = null;
+        else return { x: wp.x, y: wp.y };
+      }
+    }
+    if (!forcePlan && this.time < (ai.routeRetryT || 0)) return null;
+    const planned = this._botPlanReturn(b, R);
+    if (planned) {
+      ai.route = planned; ai.routeRetryT = 0;
+      return { x: planned.pts[0].x, y: planned.pts[0].y };
+    }
+    ai.routeRetryT = this.time + 0.12;
     return null;
   }
 
@@ -976,7 +1238,7 @@ export class Sim {
     if (this.time < TUNING.BOT_GRACE && b.trail.length === 0 && onHomeNow) {
       b.vx = 0; b.vy = 0;
       ai.mode = 'rest'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
-      ai.wantShield = false; ai.thinkT = 0;
+      ai.wantShield = false; ai.thinkT = 0; ai.route = null; ai.routeRetryT = 0;
       return;
     }
     ai.thinkT -= dt;
@@ -990,9 +1252,10 @@ export class Sim {
     if (trailOn) ai.wasTrail = true;
     else if (ai.wasTrail) {
       // The loop closed or the trail was recalled: reset and plan again next think.
-      ai.wasTrail = false; ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.home = null;
+      ai.wasTrail = false; ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.home = null; ai.route = null;
     }
-    if (ai.mode === 'rest' && this._ownerAt(b.x, b.y) !== b.idx) ai.mode = 'home';
+    if (!trailOn) ai.route = null;
+    if (ai.mode === 'rest' && !onHomeNow) ai.mode = 'home';
 
     // Emergency shield / sprint home between thinks when an enemy closes in on our trail.
     const cost = this._shieldCost();
@@ -1009,7 +1272,7 @@ export class Sim {
         if (danger) {
           // No shield can save an exposed trail now: abort the loop and sprint home immediately.
           if (ai.mode !== 'home' && ai.mode !== 'rest') {
-            ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+            ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.route = null;
           }
         }
       }
@@ -1019,62 +1282,95 @@ export class Sim {
       if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost) inp.shield = true;
     }
 
-    // Choose the steering goal.
-    let gx = b.x, gy = b.y, hasGoal = false;
-    if (ai.dodge) { gx = ai.dodge.x; gy = ai.dodge.y; hasGoal = true; }
-    else if (ai.mode === 'cut') {
-      ai.cutT += dt;
+    // Advance / validate cut mode once per tick.
+    if (ai.mode === 'cut') {
+      if (!ai.dodge) ai.cutT += dt;
       const e = this.players.find((p) => p.id === ai.cutId);
       if (!e || !e.alive || e.trail.length < 2 || ai.cutT > 2.2) {
         ai.mode = trailOn ? 'home' : 'land';
-        ai.planActive = false;
-      } else {
-        const nt = this._nearestOnTrail(b.x, b.y, e.trail, e);
-        // Lead the cut towards where the rival is heading (stronger on harder difficulties).
-        gx = nt.x + e.vx * ai.prediction * 0.18; gy = nt.y + e.vy * ai.prediction * 0.18;
-        hasGoal = true;
+        ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.cutId = null; ai.route = null;
       }
     }
+
+    // Abort expansion early when its exposed trail gets too long or costly.
     if (!ai.dodge && ai.mode !== 'cut') {
-      if (trailOn) {
-        if (b.energy < 13 || b.trailLen > ai.trailBudget || b.trailT > ai.maxTrailT) ai.mode = 'home';
+      if (trailOn && (b.energy < 13 || b.trailLen > ai.trailBudget || b.trailT > ai.maxTrailT)) {
+        if (ai.mode !== 'home') {
+          ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.route = null;
+        }
       }
       if (ai.mode === 'expand') {
         if (ai.wps && ai.wp < ai.wps.length) {
           const w = ai.wps[ai.wp];
           if (hypot(w.x - b.x, w.y - b.y) < 22) {
             ai.wp++;
-            if (ai.wp >= ai.wps.length) ai.mode = 'home';
+            if (ai.wp >= ai.wps.length) {
+              ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.route = null;
+            }
           }
-          if (ai.mode === 'expand') { gx = w.x; gy = w.y; hasGoal = true; }
-        } else ai.mode = 'home';
+        } else {
+          ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.route = null;
+        }
       }
-      if (!hasGoal && (ai.mode === 'home' || ai.mode === 'land')) {
-        ai.mode = 'home';
-        ai.homeT -= dt;
-        if (ai.homeT <= 0 || !ai.home) { ai.homeT = 0.14; ai.home = this._nearestOwnCell(b, b.x, b.y); }
-        if (ai.home && ai.home.found) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
-        else { gx = 0; gy = 0; hasGoal = true; }
-      }
-      // 'rest' mode holds position on owned land (no movement input at all).
     }
 
-    let dx = gx - b.x, dy = gy - b.y;
-    const dl = hypot(dx, dy);
-    if (dl > 0.5) { dx /= dl; dy /= dl; } else { dx = 0; dy = 0; }
-    const distC = hypot(b.x, b.y);
-    // Crossing the storm edge is lethal, so bots keep a generous safety buffer and steer inward early.
-    const edge = R - 160;
-    if (distC > edge) {
-      const w = clamp((distC - edge) / 110, 0, 1) * 3.4;
-      dx += (-b.x / (distC || 1)) * w; dy += (-b.y / (distC || 1)) * w;
-    }
-    const l = hypot(dx, dy);
     // Rest = complete standstill on owned land during grace, caution, lurking and recovery.
     const restStop = ai.mode === 'rest' && !ai.dodge;
-    let wantDash = false;
     ai.dashTryT -= dt;
-    if (!restStop && hasGoal && l > 0.001) {
+    if (restStop) return;
+
+    let routeRetries = 0, routeBlocked = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let gx = b.x, gy = b.y, hasGoal = false, usingRoute = false;
+      if (ai.dodge) {
+        gx = ai.dodge.x; gy = ai.dodge.y; hasGoal = true;
+      } else if (ai.mode === 'cut') {
+        const e = this.players.find((p) => p.id === ai.cutId);
+        if (e && e.alive && e.trail.length >= 2) {
+          const nt = this._nearestOnTrail(b.x, b.y, e.trail, e);
+          // Lead the cut towards where the rival is heading (stronger on harder difficulties).
+          gx = nt.x + e.vx * ai.prediction * 0.18; gy = nt.y + e.vy * ai.prediction * 0.18;
+          hasGoal = true;
+        }
+      } else if (ai.mode === 'expand') {
+        if (ai.wps && ai.wp < ai.wps.length) {
+          const w = ai.wps[ai.wp];
+          gx = w.x; gy = w.y; hasGoal = true;
+        }
+      } else if (ai.mode === 'home' || ai.mode === 'land') {
+        ai.mode = 'home';
+        if (trailOn) {
+          // Replan a collision-free return route around our own exposed trail whenever needed.
+          const rg = this._botReturnGoal(b, R, routeBlocked);
+          routeBlocked = false;
+          if (rg) { gx = rg.x; gy = rg.y; hasGoal = true; usingRoute = true; }
+        }
+        if (!hasGoal) {
+          ai.homeT -= dt;
+          if (ai.homeT <= 0 || !ai.home) { ai.homeT = 0.14; ai.home = this._nearestOwnCell(b, b.x, b.y); }
+          if (ai.home && ai.home.found) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
+          else { gx = 0; gy = 0; hasGoal = true; }
+        }
+      }
+      if (!hasGoal) break;
+
+      let dx = gx - b.x, dy = gy - b.y;
+      const dl = hypot(dx, dy);
+      if (dl > 0.5) { dx /= dl; dy /= dl; } else { dx = 0; dy = 0; }
+      const distC = hypot(b.x, b.y);
+      // Crossing the storm edge is lethal, so bots keep a generous safety buffer and steer inward early.
+      // Planned routes already avoid the boundary, so do not bend them off their safe corridor.
+      if (!usingRoute) {
+        const edge = R - 160;
+        if (distC > edge) {
+          const w = clamp((distC - edge) / 110, 0, 1) * 3.4;
+          dx += (-b.x / (distC || 1)) * w; dy += (-b.y / (distC || 1)) * w;
+        }
+      }
+      const l = hypot(dx, dy);
+      if (l <= 0.001) break;
+
+      let wantDash = false;
       if (b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
         const dcost = this._dashCost();
         if (ai.mode === 'cut' && dl > 42 && dl < 300 && b.energy >= dcost + 8 && this.rng() < 0.32 + ai.dashSkill * 0.58) wantDash = true;
@@ -1082,19 +1378,44 @@ export class Sim {
         else if (ai.dodge && b.energy >= dcost + 12 && this.rng() < 0.35 + ai.dashSkill * 0.4) wantDash = true;
         if (!wantDash) ai.dashTryT = 0.14;
       }
-      inp.x = dx / l; inp.y = dy / l;
+      let ux = dx / l, uy = dy / l;
       let allowDash = wantDash;
       if (trailOn) {
         // Turning-radius and dash-speed aware self-trail avoidance; dash only if its arc is safe.
-        const safe = this._botSafeDir(b, inp.x, inp.y, trailOn, wantDash);
-        if (safe) { inp.x = safe.x; inp.y = safe.y; allowDash = safe.dash; }
-        else {
-          inp.x = 0; inp.y = 0; allowDash = false;
+        let safe = this._botSafeDir(b, ux, uy, trailOn, wantDash);
+        if (!safe && ai.mode === 'home') {
+          if (usingRoute) {
+            // The route arc is blocked: discard it and plan an alternative return route.
+            ai.route = null;
+            ai.routeRetryT = this.time + 0.12;
+            ai.home = null; ai.homeT = 0;
+            routeBlocked = true;
+            if (routeRetries < 1) { routeRetries++; continue; }
+          } else if (routeRetries < 1) {
+            // Direct home arc blocked: plan a route around the exposed trail.
+            routeBlocked = true; routeRetries++;
+            continue;
+          }
+        } else if (!safe) {
+          // Expansion / cut path blocked: abandon it and replan a safe route home immediately.
           ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+          ai.cutId = null; ai.route = null; ai.routeRetryT = 0; routeBlocked = true;
+          if (routeRetries < 1) { routeRetries++; continue; }
+        }
+        if (!safe) {
+          // No full look-ahead arc is safe: keep moving along the arc that survives furthest while
+          // the route planner finds a way out, instead of freezing outside with an exposed trail.
+          const esc = this._botEscapeDir(b, ux, uy, trailOn);
+          if (esc) { ux = esc.x; uy = esc.y; allowDash = false; }
+          else { inp.x = 0; inp.y = 0; inp.dash = false; break; }
+        } else {
+          ux = safe.x; uy = safe.y; allowDash = safe.dash;
         }
       }
+      inp.x = ux; inp.y = uy;
       if (allowDash) { inp.dash = true; ai.dashTryT = 0.35; }
       else if (wantDash) ai.dashTryT = Math.max(ai.dashTryT, 0.25);
+      break;
     }
   }
 
