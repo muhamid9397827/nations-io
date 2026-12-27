@@ -14,10 +14,11 @@ import http from 'node:http';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Sim, TUNING, TWISTS, COUNTRY_IDS, GRID } from '../js/sim.js';
 import { MP, encodePlayer, encodeOrb, encodeTerritoryRLE, normalizeCode, validRoomCode } from '../js/protocol.js';
+import { TournamentStore, weekInfo, CUP_POINTS, CUP_MIN_HUMANS } from './tournament.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -59,6 +60,15 @@ function cleanCountry(raw) {
   return COUNTRY_IDS.includes(c) ? c : 'sy';
 }
 
+function cleanPid(raw) {
+  const s = String(raw ?? '').trim();
+  return /^[A-Za-z0-9_-]{10,80}$/.test(s) ? s : '';
+}
+
+function playerKeyFor(client, pid) {
+  return pid ? createHash('sha256').update(`nations-player:${pid}`).digest('hex').slice(0, 40) : `session:${client.id}`;
+}
+
 export function createGameServer(options = {}) {
   const opts = {
     roundTimeLimit: Number(options.roundTimeLimit) > 0 ? Number(options.roundTimeLimit) : TUNING.END_TIME,
@@ -71,6 +81,13 @@ export function createGameServer(options = {}) {
   let uidCounter = 0;
 
   const log = (...args) => { if (opts.log) opts.log(...args); };
+  const dbUrl = options.databaseUrl !== undefined
+    ? options.databaseUrl
+    : (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || process.env.POSTGRES_URL || '');
+  const tournament = options.tournamentStore || new TournamentStore({
+    connectionString: dbUrl, log, pairLimit: process.env.TOURNAMENT_PAIR_LIMIT,
+  });
+  if (typeof tournament.init === 'function') tournament.init().catch(() => {});
   const makeUid = () => `p${(++uidCounter).toString(36)}${randomBytes(2).toString('hex')}`;
 
   /* ------------------------------------------------------------------ HTTP */
@@ -79,6 +96,35 @@ export function createGameServer(options = {}) {
       const url = new URL(req.url, 'http://localhost');
       let pathname;
       try { pathname = decodeURIComponent(url.pathname); } catch (e) { res.writeHead(400); res.end('Bad request'); return; }
+
+      if (pathname === '/api/tournament') {
+        const headers = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+        };
+        if (req.method === 'OPTIONS') { res.writeHead(204, headers); res.end(); return; }
+        if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { ...headers, Allow: 'GET, HEAD, OPTIONS' }); res.end(); return; }
+        const countryRaw = String(url.searchParams.get('country') || '').toLowerCase();
+        const country = COUNTRY_IDS.includes(countryRaw) ? countryRaw : null;
+        let body;
+        try {
+          body = await tournament.getTournament({ country });
+        } catch (err) {
+          log('tournament http error', err && err.message);
+          const w = weekInfo();
+          body = {
+            available: false, configured: !!tournament.configured, error: 'db_error',
+            weekStart: w.weekStart, weekEnd: w.weekEnd, standings: [], your: null, previousWeek: null,
+            rules: { points: CUP_POINTS.slice(), minHumans: CUP_MIN_HUMANS, pairLimit: 3 },
+          };
+        }
+        res.writeHead(200, headers);
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify(body));
+        return;
+      }
 
       if (pathname === '/health') {
         res.writeHead(200, {
@@ -94,6 +140,7 @@ export function createGameServer(options = {}) {
           rooms: rooms.size, players: clients.size,
           uptime: Math.round(process.uptime()), time: Date.now(),
           snapHz: MP.SNAP_HZ, targetTotal: MP.TARGET_TOTAL,
+          tournament: { configured: !!tournament.configured, available: !!tournament.available },
         });
         res.end(req.method === 'HEAD' ? undefined : body);
         return;
@@ -215,14 +262,15 @@ export function createGameServer(options = {}) {
     for (const m of [...room.members.values()]) send(m.client, msg);
   }
 
-  function createRoom(hostClient, name, country) {
+  function createRoom(hostClient, name, country, playerKey) {
     const code = makeCode();
     const room = {
       code, hostId: hostClient.id, state: 'lobby', bots: true, targetTotal: MP.TARGET_TOTAL,
       members: new Map(), wins: new Map(), sim: null, loop: null, evQueue: [], orbsSent: new Map(), terrSent: null,
       tickAcc: 0, snapAcc: 0, lastTickAt: 0, rounds: 0, createdAt: Date.now(),
+      roundKey: null, roundHumans: [], roundAbandoned: false,
     };
-    const member = { id: hostClient.id, name, country, client: hostClient };
+    const member = { id: hostClient.id, name, country, client: hostClient, playerKey };
     room.members.set(member.id, member);
     room.wins.set(member.id, 0);
     hostClient.room = room;
@@ -248,6 +296,8 @@ export function createGameServer(options = {}) {
     if (!room.members.has(client.id)) return;
     room.members.delete(client.id);
     if (room.state === 'playing' && room.sim) {
+      // A round a human walked out of is abandoned for World Cup purposes (no points at the end).
+      room.roundAbandoned = true;
       // The round goes on: hand the flag over to the AI so the arena stays fair.
       room.sim.setAutoPilot(client.id, true);
       const p = room.sim.getPlayer(client.id);
@@ -269,6 +319,9 @@ export function createGameServer(options = {}) {
     room.sim = sim;
     room.state = 'playing';
     room.rounds++;
+    room.roundKey = `cup:${room.code}:${Date.now().toString(36)}:${randomBytes(8).toString('hex')}`;
+    room.roundHumans = [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country, playerKey: m.playerKey || `session:${m.id}` }));
+    room.roundAbandoned = false;
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = sim.owner.slice();
@@ -407,7 +460,7 @@ export function createGameServer(options = {}) {
     if (ended) finishRound(room);
   }
 
-  function finishRound(room) {
+  async function finishRound(room) {
     if (room.state !== 'playing' || !room.sim) return;
     const sim = room.sim;
     if (room.loop) { clearInterval(room.loop); room.loop = null; }
@@ -435,7 +488,31 @@ export function createGameServer(options = {}) {
     const roomWins = [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country, wins: room.wins.get(m.id) || 0 }))
       .sort((a, b) => b.wins - a.wins);
 
-    const msg = { t: 'roundEnd', winnerId, reason, twistId: sim.twistId, players, roomWins };
+    // World Cup: server-authoritative weekly country points (only for eligible multiplayer rounds).
+    let tournamentInfo = { eligible: false, reason: 'unavailable' };
+    try {
+      if (tournament && typeof tournament.awardRound === 'function') {
+        const humans = (room.roundHumans || []).map((h) => {
+          const sp = sim.players.find((p) => String(p.id) === String(h.id));
+          return { ...h, place: sp ? (sp.place || 0) : 0 };
+        });
+        const abandoned = !!room.roundAbandoned || (room.roundHumans || []).some((h) => !room.members.has(h.id));
+        let timer = null;
+        tournamentInfo = await Promise.race([
+          tournament.awardRound({
+            roundKey: room.roundKey, roomCode: room.code, endedAt: new Date(),
+            endReason: reason, abandoned, humans,
+          }),
+          new Promise((resolve) => { timer = setTimeout(() => resolve({ eligible: false, reason: 'timeout' }), 4000); }),
+        ]);
+        if (timer) clearTimeout(timer);
+      }
+    } catch (err) {
+      log('tournament award error', err && err.message);
+      tournamentInfo = { eligible: false, reason: 'db_error' };
+    }
+
+    const msg = { t: 'roundEnd', winnerId, reason, twistId: sim.twistId, players, roomWins, tournament: tournamentInfo };
     for (const m of [...room.members.values()]) send(m.client, msg);
     sendRoom(room);
     log(`room ${room.code} round ended (${reason}, winner ${winnerId || 'none'})`);
@@ -480,7 +557,7 @@ export function createGameServer(options = {}) {
         if (rooms.size >= MAX_ROOMS) { sendErr(client, 'server_full', 'connect'); return; }
         const name = sanitizeName(msg.name);
         if (!name) { sendErr(client, 'invalid_name', 'connect'); return; }
-        const room = createRoom(client, name, cleanCountry(msg.country));
+        const room = createRoom(client, name, cleanCountry(msg.country), playerKeyFor(client, cleanPid(msg.pid)));
         sendRoom(room);
         return;
       }
@@ -498,7 +575,7 @@ export function createGameServer(options = {}) {
           if (m.name.toLowerCase() === lower) { sendErr(client, 'name_taken', 'connect'); return; }
         }
         if (client.room) leaveCurrentRoom(client);
-        const member = { id: client.id, name, country: cleanCountry(msg.country), client };
+        const member = { id: client.id, name, country: cleanCountry(msg.country), client, playerKey: playerKeyFor(client, cleanPid(msg.pid)) };
         room.members.set(member.id, member);
         if (!room.wins.has(member.id)) room.wins.set(member.id, 0);
         client.room = room;
@@ -558,11 +635,12 @@ export function createGameServer(options = {}) {
     for (const room of [...rooms.values()]) destroyRoom(room);
     for (const c of [...clients]) { try { c.ws.terminate(); } catch (e) { /* ignore */ } }
     clients.clear();
+    if (tournament && typeof tournament.close === 'function') { try { await tournament.close(); } catch (e) { /* ignore */ } }
     await new Promise((resolve) => wss.close(() => resolve()));
     if (server.listening) await new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { server, wss, rooms, clients, listen, close, opts };
+  return { server, wss, rooms, clients, listen, close, opts, tournament };
 }
 
 /* -------------------------------------------------------------- entrypoint */

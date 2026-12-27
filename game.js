@@ -55,7 +55,7 @@ const R = {};
   ['crMatches', 'cr-matches'], ['crWins', 'cr-wins'], ['crBest', 'cr-best'],
   ['crLand', 'cr-land'], ['crShare', 'cr-share'], ['crMedalsCount', 'cr-medals-count'], ['crMedals', 'cr-medals'],
   ['diffRow', 'diff-row'], ['diffDesc', 'diff-desc'],
-  ['btnSolo', 'btn-solo'], ['btnFriends', 'btn-friends'],
+  ['btnSolo', 'btn-solo'], ['btnFriends', 'btn-friends'], ['btnCup', 'btn-cup'],
   ['recWins', 'rec-wins'], ['recBest', 'rec-best'], ['recMatches', 'rec-matches'],
   ['modalHowto', 'modal-howto'], ['screenPause', 'screen-pause'],
   ['pauseTitle', 'pause-title'], ['pauseDesc', 'pause-desc'],
@@ -69,6 +69,7 @@ const R = {};
   ['resultWinnerName', 'result-winner-name'], ['resultWinnerCountry', 'result-winner-country'], ['resultOf', 'result-of'],
   ['resultWinnerTag', 'result-winner-tag'],
   ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'], ['resultMedals', 'result-medals'],
+  ['resultTournament', 'result-tournament'],
   ['resultRecord', 'result-record'], ['resultCompare', 'result-compare'], ['resultMotivation', 'result-motivation'],
   ['shareCard', 'share-card'], ['shareCardFlag', 'share-card-flag'], ['shareCardName', 'share-card-name'],
   ['shareCardPlace', 'share-card-place'], ['shareCardCountry', 'share-card-country'],
@@ -77,6 +78,10 @@ const R = {};
   ['btnResultShare', 'btn-result-share'],
   ['btnResultMenu', 'btn-result-menu'], ['btnResultLobby', 'btn-result-lobby'],
   ['btnShare', 'btn-share'],
+  ['screenCup', 'screen-cup'], ['cupCountdown', 'cup-countdown'], ['cupWeek', 'cup-week'],
+  ['cupPrev', 'cup-prev'], ['cupLoading', 'cup-loading'], ['cupUnavailable', 'cup-unavailable'],
+  ['cupContent', 'cup-content'], ['cupYour', 'cup-your'], ['cupPodium', 'cup-podium'], ['cupList', 'cup-list'],
+  ['cupEmpty', 'cup-empty'],
   ['screenMp', 'screen-mp'], ['mpConnect', 'mp-connect'], ['mpConnecting', 'mp-connecting'],
   ['mpLobby', 'mp-lobby'], ['mpMyFlag', 'mp-my-flag'], ['mpMyName', 'mp-my-name'],
   ['mpMyCountry', 'mp-my-country'], ['btnCreateRoom', 'btn-create-room'],
@@ -94,6 +99,27 @@ const R = {};
 
 /* ------------------------------------------------------------- profile/lang */
 const PROFILE_KEY = 'nations.profile.v1';
+const PLAYER_TOKEN_KEY = 'nations.player.v1';
+let playerToken = '';
+function makePlayerToken() {
+  try {
+    const a = new Uint8Array(16);
+    crypto.getRandomValues(a);
+    return [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (e) {
+    return 'p' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+}
+function loadPlayerToken() {
+  try {
+    let v = localStorage.getItem(PLAYER_TOKEN_KEY);
+    if (!/^[A-Za-z0-9_-]{10,80}$/.test(v || '')) {
+      v = makePlayerToken();
+      localStorage.setItem(PLAYER_TOKEN_KEY, v);
+    }
+    return v;
+  } catch (e) { return makePlayerToken(); }
+}
 const DEFAULT_PROFILE = {
   name: '', country: 'sy', lang: 'ar', sound: true, difficulty: 'normal',
   stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0 }, server: '',
@@ -371,6 +397,7 @@ function applyLang(next, initial) {
   if (lastTwistId && (mode === 'solo' || mode === 'mp')) setTwistPill(lastTwistId);
   if (resultCtx && !R.screenResult.classList.contains('hidden')) paintResult(resultCtx);
   if (mp.room && !R.screenMp.classList.contains('hidden') && !R.mpLobby.classList.contains('hidden')) renderLobby(mp.room);
+  if (R.screenCup && !R.screenCup.classList.contains('hidden')) renderCup();
   if (!initial) saveProfile();
 }
 function toggleLang() {
@@ -778,6 +805,7 @@ function hideAllOverlays() {
   setHidden(R.screenPause, true);
   setHidden(R.screenResult, true);
   setHidden(R.screenMp, true);
+  if (R.screenCup) setHidden(R.screenCup, true);
 }
 function showHint() {
   setHidden(R.hudHint, false);
@@ -981,6 +1009,38 @@ function paintResult(d) {
     R.resultMedals.title = t('medalsTitle');
     setHidden(R.resultMedals, shown.length === 0);
   }
+  // World Cup contribution for this multiplayer round (points + country rank movement).
+  if (R.resultTournament) {
+    const tr = d.mode === 'mp' ? d.tournament : null;
+    let cupHtml = '';
+    if (tr && tr.eligible) {
+      const award = (tr.awards || []).find((a) => String(a.id) === String(s.id));
+      if (award) {
+        const countryId = award.country;
+        const cname = countryName(countryId, lang);
+        const earned = t('cupEarned', { points: award.points, country: cname });
+        let rankLine = '';
+        if (award.newRank) {
+          if (award.oldRank && award.newRank < award.oldRank) rankLine = t('cupRankUp', { country: cname, from: '#' + award.oldRank, to: '#' + award.newRank });
+          else if (award.oldRank && award.newRank > award.oldRank) rankLine = t('cupRankDown', { country: cname, from: '#' + award.oldRank, to: '#' + award.newRank });
+          else if (award.oldRank) rankLine = t('cupRankSame', { country: cname, rank: '#' + award.newRank });
+          else rankLine = t('cupRankEnter', { country: cname, rank: '#' + award.newRank });
+        }
+        cupHtml = `<div class="cup-result-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MEDAL_BY_KEY.champion.icon}"/></svg>` +
+          `<div><strong>${esc(earned)}</strong>${rankLine ? `<span>${esc(rankLine)}</span>` : ''}</div></div>`;
+      } else {
+        cupHtml = `<div class="cup-result-note muted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MEDAL_BY_KEY.champion.icon}"/></svg><div><span>${esc(t('cupNoAward'))}</span></div></div>`;
+      }
+    } else if (tr && tr.reason) {
+      const key = 'cupIneligible_' + tr.reason;
+      const msg = t(key);
+      if (msg !== key) {
+        cupHtml = `<div class="cup-result-note muted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MEDAL_BY_KEY.champion.icon}"/></svg><div><span>${esc(msg)}</span></div></div>`;
+      }
+    }
+    R.resultTournament.innerHTML = cupHtml;
+    setHidden(R.resultTournament, !cupHtml);
+  }
   // Personal-record notification for the selected country (shown even after a loss).
   if (R.resultRecord) {
     const notes = ri && ri.notes ? ri.notes : [];
@@ -1090,6 +1150,7 @@ function toMenu() {
   paused = false;
   clearInputs();
   clearTimeout(showHint._timer);
+  clearInterval(cup.timer); cup.timer = null; cup.reqId++; cup.loading = false;
   mpLeaveRoom();
   mode = 'attract';
   sim = null;
@@ -1280,8 +1341,8 @@ async function mpConnect(kind, code) {
     setMpError(t('err_server_unreachable'), 'connect');
   }, 7000);
   const sent = kind === 'create'
-    ? client.send({ t: 'create', name, country: profile.country })
-    : client.send({ t: 'join', code, name, country: profile.country });
+    ? client.send({ t: 'create', name, country: profile.country, pid: playerToken })
+    : client.send({ t: 'join', code, name, country: profile.country, pid: playerToken });
   if (!sent) {
     clearTimeout(mp.actionTimer);
     netClient = null; client.close();
@@ -1611,6 +1672,7 @@ function onMpRoundEnd(msg) {
     mode: 'mp', place: me.place || players.length, total: players.length, reason: msg.reason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : 'sy',
     twistId: msg.twistId || mp.twistId, self: me, roomWins: msg.roomWins || [], mapCells: mp.mapCells,
+    tournament: msg.tournament || null,
   };
   result.recordInfo = recordRoundResult(result);
   result.newBest = result.recordInfo.newBestLand;
@@ -1703,6 +1765,206 @@ async function shareGame() {
   await copyText(url, t('linkCopied'));
 }
 
+/* ------------------------------------------------------- weekly World Cup */
+const cup = { data: null, loading: false, error: null, reqId: 0, timer: null, lastRollover: 0 };
+
+function apiBaseUrl() {
+  let s = '';
+  try { s = normalizeServerUrl(String(profile.server || '').trim() || defaultServerUrl()); } catch (e) { s = ''; }
+  if (!s) return '';
+  if (s.startsWith('wss://')) s = 'https://' + s.slice(6);
+  else if (s.startsWith('ws://')) s = 'http://' + s.slice(5);
+  try { return new URL(s).origin; } catch (e) { return ''; }
+}
+
+function cupWeekLocal(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  const diff = (d.getUTCDay() + 6) % 7;
+  const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - diff, 0, 0, 0, 0);
+  const end = start + 7 * 86400000;
+  return { weekStart: new Date(start).toISOString().slice(0, 10), weekEndMs: end, weekEnd: new Date(end).toISOString() };
+}
+
+function fmtCupDate(value) {
+  const s = String(value || '');
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + 'T00:00:00.000Z') : new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  try {
+    return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-u-nu-latn' : 'en-US', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d);
+  } catch (e) { return d.toISOString().slice(0, 10); }
+}
+
+function renderCupWeek() {
+  if (!R.cupWeek) return;
+  const local = cupWeekLocal();
+  const ws = (cup.data && cup.data.weekStart) || local.weekStart;
+  const we = (cup.data && cup.data.weekEnd) || local.weekEnd;
+  R.cupWeek.textContent = t('cupWeekRange', { start: fmtCupDate(ws), end: fmtCupDate(we) });
+}
+
+function updateCupCountdown() {
+  if (!R.cupCountdown) return;
+  let endMs = cup.data && cup.data.weekEnd ? Date.parse(cup.data.weekEnd) : NaN;
+  if (!Number.isFinite(endMs)) endMs = cupWeekLocal().weekEndMs;
+  const diff = Math.max(0, endMs - Date.now());
+  const total = Math.floor(diff / 1000);
+  const d = Math.floor(total / 86400), h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60), s = total % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  R.cupCountdown.textContent = `${d}${t('cupDayShort')} ${pad(h)}:${pad(m)}:${pad(s)}`;
+  if (diff <= 0 && R.screenCup && !R.screenCup.classList.contains('hidden') && Date.now() - cup.lastRollover > 15000) {
+    cup.lastRollover = Date.now();
+    loadCup();
+  }
+}
+
+function renderCupPrev() {
+  if (!R.cupPrev) return;
+  const prev = cup.data && cup.data.previousWeek;
+  if (!prev) { setHidden(R.cupPrev, true); R.cupPrev.innerHTML = ''; return; }
+  if (prev.winner) {
+    const name = countryName(prev.winner.country, lang);
+    R.cupPrev.innerHTML = `<span class="cup-prev-label">${esc(t('cupLastWinner'))}</span>` +
+      `<img src="${flagPath(prev.winner.country)}" alt="${esc(name)}" draggable="false">` +
+      `<strong>${esc(name)}</strong><b>${esc(String(prev.winner.points))} ${esc(t('cupPts'))}</b>`;
+  } else {
+    R.cupPrev.innerHTML = `<span class="cup-prev-label">${esc(t('cupLastWinner'))}</span><span class="cup-prev-none">${esc(t('cupNoLastWinner'))}</span>`;
+  }
+  setHidden(R.cupPrev, false);
+}
+
+function renderCupYour() {
+  if (!R.cupYour) return;
+  const y = cup.data && cup.data.your;
+  if (!y) { R.cupYour.innerHTML = ''; return; }
+  const cname = countryName(y.country, lang);
+  const rankTxt = y.rank ? '#' + y.rank : t('cupUnranked');
+  const standings = (cup.data && cup.data.standings) || [];
+  let msg;
+  if (!standings.length) msg = t('cupYourFirst', { country: cname });
+  else if (y.rank === 1) msg = t('cupYourLeader', { country: cname });
+  else if (y.nextCountry) msg = t('cupYourNeed', { country: cname, gap: y.needed, next: countryName(y.nextCountry, lang) });
+  else msg = t('cupYourFirst', { country: cname });
+  R.cupYour.innerHTML =
+    `<div class="cup-your-head"><img src="${flagPath(y.country)}" alt="" draggable="false">` +
+    `<div class="cup-your-id"><span>${esc(t('cupYourCountry'))}</span><strong>${esc(cname)}</strong></div>` +
+    `<span class="cup-your-rank">${esc(rankTxt)}</span><span class="cup-your-pts"><b>${esc(String(y.points || 0))}</b> ${esc(t('cupPts'))}</span></div>` +
+    `<p class="cup-your-msg">${esc(msg)}</p>`;
+}
+
+function renderCupStandings() {
+  const rows = (cup.data && cup.data.standings) || [];
+  if (R.cupPodium) {
+    const top = rows.slice(0, 3);
+    const slots = [];
+    if (top[1]) slots.push({ s: top[1], col: 1, cls: 'second' });
+    if (top[0]) slots.push({ s: top[0], col: 2, cls: 'first' });
+    if (top[2]) slots.push({ s: top[2], col: 3, cls: 'third' });
+    R.cupPodium.innerHTML = top.length ? slots.map(({ s, col, cls }) => {
+      const name = countryName(s.country, lang);
+      return `<div class="podium-item ${cls}${s.country === profile.country ? ' me' : ''}" style="grid-column:${col}">` +
+        `<span class="podium-medal">${s.rank}</span><img src="${flagPath(s.country)}" alt="${esc(name)}" draggable="false">` +
+        `<strong>${esc(name)}</strong><b>${s.points}</b><small>${esc(t('cupPts'))}</small></div>`;
+    }).join('') : '';
+  }
+  if (R.cupList) {
+    R.cupList.innerHTML = rows.map((s) => {
+      const name = countryName(s.country, lang);
+      const me = s.country === profile.country;
+      return `<div class="cup-row${me ? ' me' : ''}"><span class="cup-rank">#${s.rank}</span>` +
+        `<img src="${flagPath(s.country)}" alt="" draggable="false">` +
+        `<span class="cup-country">${esc(name)}${me ? ` <em>${esc(t('cupYouTag'))}</em>` : ''}</span>` +
+        `<b class="cup-pts">${s.points}</b></div>`;
+    }).join('');
+  }
+  setHidden(R.cupEmpty, rows.length > 0);
+  setHidden(R.cupPodium, rows.length === 0);
+}
+
+function renderCup() {
+  if (!R.screenCup) return;
+  renderCupWeek();
+  updateCupCountdown();
+  const data = cup.data;
+  const loading = !!cup.loading && !data;
+  setHidden(R.cupLoading, !loading);
+  if (loading) {
+    setHidden(R.cupUnavailable, true); setHidden(R.cupContent, true); setHidden(R.cupPrev, true);
+    return;
+  }
+  if (!data || !data.available) {
+    setHidden(R.cupContent, true); setHidden(R.cupPrev, true); setHidden(R.cupUnavailable, false);
+    let msgKey = 'cupNotConfigured';
+    if (cup.error === 'network') msgKey = 'cupNetworkError';
+    else if (data && data.error && data.error !== 'not_configured') msgKey = 'cupDbOffline';
+    R.cupUnavailable.innerHTML = `<strong>${esc(t('cupUnavailableTitle'))}</strong><p>${esc(t(msgKey))}</p>`;
+    return;
+  }
+  setHidden(R.cupUnavailable, true);
+  setHidden(R.cupContent, false);
+  renderCupPrev();
+  renderCupYour();
+  renderCupStandings();
+}
+
+async function loadCup() {
+  if (!R.screenCup || R.screenCup.classList.contains('hidden')) return;
+  const req = ++cup.reqId;
+  cup.loading = true; cup.error = null; cup.data = null;
+  renderCup();
+  const base = apiBaseUrl();
+  if (!base) {
+    if (req === cup.reqId) { cup.loading = false; cup.error = 'network'; renderCup(); }
+    return;
+  }
+  try {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, 9000);
+    let res;
+    try {
+      res = await fetch(`${base}/api/tournament?country=${encodeURIComponent(profile.country)}`, { method: 'GET', cache: 'no-store', signal: ctrl.signal });
+    } finally { clearTimeout(to); }
+    if (!res.ok) throw new Error('http ' + res.status);
+    const data = await res.json();
+    if (req !== cup.reqId) return;
+    cup.data = data && typeof data === 'object' ? data : null;
+    cup.error = null;
+  } catch (e) {
+    if (req !== cup.reqId) return;
+    cup.data = null; cup.error = 'network';
+  } finally {
+    if (req === cup.reqId) {
+      cup.loading = false;
+      if (R.screenCup && !R.screenCup.classList.contains('hidden')) renderCup();
+    }
+  }
+}
+
+function openCup() {
+  if (mode === 'solo') return;
+  sfx.play('ui');
+  cup.data = null; cup.loading = true; cup.error = null; cup.lastRollover = 0;
+  setHidden(R.menu, true);
+  setHidden(R.screenCup, false);
+  setAppScreen('menu');
+  renderCup();
+  loadCup();
+  clearInterval(cup.timer);
+  cup.timer = setInterval(updateCupCountdown, 1000);
+}
+
+function closeCup() {
+  clearInterval(cup.timer); cup.timer = null;
+  cup.reqId++;
+  cup.loading = false;
+  setHidden(R.screenCup, true);
+  if (mode === 'attract') {
+    setHidden(R.menu, false);
+    setAppScreen('menu');
+  }
+  sfx.play('back');
+}
+
 /* ----------------------------------------------------------- UI bindings */
 function on(node, event, fn, opts) { if (node) node.addEventListener(event, fn, opts); }
 function closeHowto() { setHidden(R.modalHowto, true); sfx.play('back'); }
@@ -1738,6 +2000,7 @@ function bindUi() {
       const id = btn.getAttribute('data-close');
       if (id === 'modal-howto') closeHowto();
       else if (id === 'screen-mp') mpCloseModal();
+      else if (id === 'screen-cup') closeCup();
     });
   });
 
@@ -1767,6 +2030,7 @@ function bindUi() {
   });
   on(R.btnSolo, 'click', () => { if (sfx) sfx.unlock(); startSolo(); });
   on(R.btnFriends, 'click', () => { sfx.play('ui'); openMpModal(); });
+  on(R.btnCup, 'click', openCup);
   on(R.btnShare, 'click', shareGame);
   on(R.btnResultShare, 'click', () => { if (resultCtx) shareResult(); else shareGame(); });
   on(R.shareCard, 'click', () => { if (resultCtx) shareResult(); });
@@ -1799,6 +2063,7 @@ function bindUi() {
   });
   on(R.btnMpCancel, 'click', mpCancelConnect);
   on(R.screenMp, 'click', (e) => { if (e.target === R.screenMp) mpCloseModal(); });
+  on(R.screenCup, 'click', (e) => { if (e.target === R.screenCup) closeCup(); });
   on(R.mpServerInput, 'input', () => {
     clearTimeout(mp.checkTimer);
     mp.checkTimer = setTimeout(() => {
@@ -1850,6 +2115,10 @@ function bindActionButton(btn, onDown) {
 function onKeyDown(e) {
   if (!R.modalHowto.classList.contains('hidden')) {
     if (e.code === 'Escape') { closeHowto(); e.preventDefault(); }
+    return;
+  }
+  if (R.screenCup && !R.screenCup.classList.contains('hidden')) {
+    if (e.code === 'Escape') { closeCup(); e.preventDefault(); }
     return;
   }
   if (!R.screenMp.classList.contains('hidden')) {
@@ -1951,6 +2220,7 @@ function frame(now) {
 /* -------------------------------------------------------------------- boot */
 async function boot() {
   profile = loadProfile();
+  playerToken = loadPlayerToken();
   IS_TOUCH = detectTouch();
   if (IS_TOUCH) R.app.classList.add('touch');
   sfx = new Sfx();

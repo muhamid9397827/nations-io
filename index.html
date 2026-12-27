@@ -196,6 +196,17 @@
             <span class="mode-arrow"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L13.2 12 8.6 7.4 10 6l6 6-6 6z"/></svg></span>
           </button>
 
+          <button id="btn-cup" class="mode-card cup" type="button">
+            <span class="mode-icon">
+              <svg viewBox="0 0 24 24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0011 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 003.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>
+            </span>
+            <span class="mode-text">
+              <strong data-i18n="cupTitle">كأس العالم</strong>
+              <small data-i18n="cupDesc">ترتيب أسبوعي عالمي بين الدول — اجمع النقاط في الجولات الجماعية المؤهلة.</small>
+            </span>
+            <span class="mode-arrow"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L13.2 12 8.6 7.4 10 6l6 6-6 6z"/></svg></span>
+          </button>
+
           <button id="btn-share" class="share-link-btn" type="button" data-i18n-title="shareGame">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 100-6 3 3 0 00-3 3c0 .24.04.47.09.7L8.04 9.81A2.99 2.99 0 006 9a3 3 0 100 6c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 103.92-2.92z"/></svg>
             <span data-i18n="shareGame">شارك اللعبة</span>
@@ -295,6 +306,7 @@
       </div>
       <div class="result-stats" id="result-stats"></div>
       <div id="result-medals" class="result-medals hidden"></div>
+      <div id="result-tournament" class="result-tournament hidden"></div>
       <div id="result-compare" class="result-compare"></div>
       <p id="result-motivation" class="result-motivation"></p>
       <div id="share-card" class="share-card" role="button" tabindex="0">
@@ -402,6 +414,38 @@
           </div>
         </div>
         <p class="field-hint lobby-share-hint" data-i18n="lobbyShare">شارك رمز الغرفة أو رابط الدعوة مع أصدقائك.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== WEEKLY WORLD CUP ===================== -->
+  <div id="screen-cup" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass-strong cup-card">
+      <button class="modal-close icon-btn" data-close="screen-cup" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M18.3 5.7L12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+      </button>
+      <div class="cup-head">
+        <span class="cup-trophy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0011 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 003.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg></span>
+        <div class="cup-head-text">
+          <span class="cup-kicker" data-i18n="cupKicker">البطولة الأسبوعية</span>
+          <h2 class="modal-title" data-i18n="cupTitle">كأس العالم</h2>
+          <p class="cup-sub" data-i18n="cupSub">تجمع الدول النقاط من الجولات الجماعية المؤهلة فقط. تبدأ بطولة جديدة كل يوم اثنين الساعة 00:00 UTC.</p>
+        </div>
+      </div>
+      <div class="cup-status-row">
+        <div class="cup-countdown"><span data-i18n="cupEndsIn">ينتهي الأسبوع خلال</span><b id="cup-countdown">—</b></div>
+        <div class="cup-week" id="cup-week"></div>
+      </div>
+      <div id="cup-prev" class="cup-prev hidden"></div>
+      <div id="cup-loading" class="cup-state hidden" data-i18n="cupLoading">جارٍ تحميل ترتيب كأس العالم…</div>
+      <div id="cup-unavailable" class="cup-state cup-unavailable hidden"></div>
+      <div id="cup-content" class="cup-content hidden">
+        <div id="cup-your" class="cup-your"></div>
+        <div id="cup-podium" class="cup-podium"></div>
+        <div class="cup-table-head"><span data-i18n="cupRank">#</span><span data-i18n="cupCountry">الدولة</span><span data-i18n="cupPoints">النقاط</span></div>
+        <div id="cup-list" class="cup-list"></div>
+        <div id="cup-empty" class="cup-empty hidden" data-i18n="cupNoPoints">لا توجد نقاط بعد هذا الأسبوع — كن أول دولة على اللوحة!</div>
+        <p class="cup-rules" data-i18n="cupRules">الأول 10 • الثاني 5 • الثالث 3 نقاط — جولات جماعية مؤهلة بلاعبين بشريين اثنين على الأقل. البوتات بلا نقاط، ولا تُحتسب الجولات المتروكة أو تكرار المواجهات فوق حد الأسبوع.</p>
       </div>
     </div>
   </div>

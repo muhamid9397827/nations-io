@@ -13,3 +13,7 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22.16.0
+      # Set DATABASE_URL in the Render dashboard to your Supabase Postgres connection string.
+      # Keep it server-side only (never in GitHub or front-end files).
+      - key: DATABASE_URL
+        sync: false

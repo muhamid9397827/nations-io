@@ -140,6 +140,12 @@ npm test             # 26 automated tests: 17 simulation + 9 server
 - **Render Free** runs the included Node server (static files + `/ws` + `/health`) from `main` as service `nations-io` → https://nations-io-92sw.onrender.com/. Limits: 750 free instance-hours per workspace per month, sleeps after 15 minutes without inbound traffic (~1 minute cold start). `render.yaml` recreates the service.
 - Alternatives (not deployed): Fly.io free allowance (card likely required) or Cloudflare Workers + Durable Objects (requires porting the Node/`ws` room server). No paid service has been purchased or configured.
 
+### Weekly World Cup (PostgreSQL / Supabase)
+
+- The server exposes `GET /api/tournament?country=xx` and awards points internally when an eligible multiplayer round ends (at least 2 human players, 1st 10 / 2nd 5 / 3rd 3, bots ignored, abandoned/duplicate rounds and repeated pairings beyond 3 per week between the same players are not counted). Weeks start Monday 00:00 UTC; past weeks are finalized automatically with their standings and champion.
+- To enable persistent standings, create a free Supabase project (or any PostgreSQL database), set the server-side environment variable `DATABASE_URL` on Render to the Postgres connection string (Supabase **Session Pooler** URI with `sslmode=require`), and the server auto-applies `server/db/schema.sql` on startup (or run that file once in the Supabase SQL editor). Never put the connection string in front-end files or GitHub; `render.yaml` uses `sync: false` for this variable.
+- Without `DATABASE_URL`, the game works normally and the World Cup modal shows an honest “not connected yet” state with no fake standings.
+
 ### Verification log
 
 - `npm.cmd test` → **26/26 passing** (17 simulation + 9 server), run twice back-to-back. The simulation suite covers the lethal cut rule (victim eliminated, country wiped to neutral, cutter credited, shield blocks), the corridor + self-crossing loop rules (the trail always becomes land and a circle that crosses its own trail closes itself), the delayed calm shrink (ring fully open until the last third), storm erosion and lethal crossing of the storm edge, and the difficulty scaling of the bots on the fine 1600×1600 grid.
