@@ -748,6 +748,8 @@ export class Sim {
       guardX: 0,
       guardY: 0,
       guardDefend: false,
+      guardUntil: 0,
+      guardCoolT: 0,
       defendCut: false,
       defendRetryT: 0,
     };
@@ -859,7 +861,7 @@ export class Sim {
     const planning = ai && Number.isFinite(ai.planning) ? ai.planning : 0.55;
     const early = this._botDefenseCaution();
     const mySpeed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
-    const detectR = 270 + planning * 150 + early * 80;
+    const detectR = TUNING.CAPITAL_SIEGE_R + 25 + planning * 75 + early * 25;
     let best = null, bestScore = 1e9;
     for (const e of this.players) {
       if (!e.alive || e === b || e.trail.length < 2) continue;
@@ -892,6 +894,7 @@ export class Sim {
     const e = danger ? danger.enemy : null;
     ai.mode = 'guard'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
     ai.route = null; ai.cutId = null; ai.guardDefend = true; ai.defendCut = false;
+    ai.guardUntil = this.time + 0.45 + planning * 0.35;
     let gx = b.capX, gy = b.capY;
     if (e && e.alive) {
       const dx = e.x - b.capX, dy = e.y - b.capY;
@@ -921,15 +924,16 @@ export class Sim {
     const onTrail = b.trail.length > 0;
     const ip = danger.intercept || (e && e.alive && e.trail.length >= 2 ? this._botInterceptPoint(b, e) : null);
     const energyNeed = 7 + discipline * 5;
+    const guardCooling = this.time < (ai.guardCoolT || 0);
     if (!onTrail && e && e.alive && e.trail.length >= 2 && ip && b.energy > energyNeed && this.time >= (ai.defendRetryT || 0)) {
       const eta = ip.d / Math.max(120, speed) + 0.03;
-      const margin = 0.65 + planning * 0.35 + (1 - planning) * 0.25;
+      const margin = 0.35 + planning * 0.35 + (1 - planning) * 0.15;
       if (eta <= danger.etaClose + margin) {
         ai.mode = 'cut'; ai.cutId = e.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
         ai.cutMaxT = Math.min(2.8, eta + 0.65 + planning * 0.55);
         ai.cutBudget = Math.min(3000, b.trailLen + ip.d + 220 + planning * 260 + Math.min(140, b.energy * 1.5));
         ai.cutRange = Math.max(360, ip.d + 160);
-        ai.defendCut = true;
+        ai.defendCut = true; ai.guardDefend = false;
         ai.nextHuntT = Math.min(ai.nextHuntT || 0, this.time + 0.8);
         ai.route = null; ai.home = null; ai.homeT = 0;
         return true;
@@ -943,6 +947,10 @@ export class Sim {
       }
       return true;
     }
+    // Recently timed-out guard: allow only an actual feasible cut (above), not another idle guard.
+    if (guardCooling) return false;
+    // Already guarding: keep the existing guard deadline instead of resetting it every check.
+    if (ai.mode === 'guard' && ai.guardDefend) return true;
     this._botSetGuard(b, danger);
     return true;
   }
@@ -1512,8 +1520,14 @@ export class Sim {
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
       if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
       // Assess capital danger before leaving land or lingering: active siege trail near home.
-      const capDanger = this._botCapitalDanger(b);
-      if (capDanger) { this._botPrepareCapitalDefense(b, capDanger); return; }
+      if (ai.mode === 'guard' && ai.guardDefend && this.time >= (ai.guardUntil || 0)) {
+        ai.mode = 'rest'; ai.guardDefend = false; ai.thinkT = 0;
+        ai.guardCoolT = this.time + 1.6 + planning * 0.8;
+      }
+      if (this.time >= (ai.guardCoolT || 0)) {
+        const capDanger = this._botCapitalDanger(b);
+        if (capDanger && this._botPrepareCapitalDefense(b, capDanger)) return;
+      }
       if (this.time < ai.cautionUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
       // Just closed a loop: pause briefly on our own land so the next trail starts from a calm,
       // clear heading instead of curling straight back over itself after the claim.
@@ -1528,7 +1542,7 @@ export class Sim {
         if (dq < nearCap) nearCap = dq;
       }
       const enemyPressure = Number.isFinite(nearCap) ? clamp(1 - (nearCap - 160) / 520, 0, 1) : 0;
-      const stageR = (225 + planning * 170 + Math.sqrt(Math.max(1, b.cells)) * 24) * (1 - 0.22 * early) * (1 - 0.32 * enemyPressure);
+      const stageR = (700 + planning * 220 + Math.sqrt(Math.max(1, b.cells)) * 36) * (1 - 0.10 * early) * (1 - 0.08 * enemyPressure);
       if (distCap > stageR) {
         const tx = b.capX + (b.x - b.capX) / distCap * stageR * 0.88;
         const ty = b.capY + (b.y - b.capY) / distCap * stageR * 0.88;
@@ -1977,12 +1991,19 @@ export class Sim {
     // an active siege trail can still be intercepted. (Insane reacts fastest, easy slowest.)
     ai.defT -= dt;
     if (ai.defT <= 0) {
-      ai.defT = 0.12 + (1 - planning) * 0.18;
+      ai.defT = 0.16 + (1 - planning) * 0.18;
       if (!ai.dodge && !trailOn && onHomeNow && this.time >= TUNING.BOT_GRACE) {
-        const capDanger = this._botCapitalDanger(b);
-        if (capDanger) this._botPrepareCapitalDefense(b, capDanger);
-        else if (ai.mode === 'guard' && ai.guardDefend) {
+        if (ai.mode === 'guard' && ai.guardDefend && this.time >= (ai.guardUntil || 0)) {
+          // Guard timeout: resume expansion after a short defensive stand instead of freezing idle.
           ai.mode = 'rest'; ai.guardDefend = false; ai.thinkT = 0;
+          ai.guardCoolT = this.time + 1.6 + planning * 0.8;
+        }
+        if (this.time >= (ai.guardCoolT || 0)) {
+          const capDanger = this._botCapitalDanger(b);
+          if (capDanger) this._botPrepareCapitalDefense(b, capDanger);
+          else if (ai.mode === 'guard' && ai.guardDefend) {
+            ai.mode = 'rest'; ai.guardDefend = false; ai.thinkT = 0;
+          }
         }
       }
     }
@@ -2025,7 +2046,7 @@ export class Sim {
           const etaInt = ip ? (ip.d / Math.max(120, speed) + 0.14) : 999;
           const homeCell = this._nearestOwnCell(b, b.x, b.y);
           const etaHome = homeCell.found ? homeCell.d / Math.max(120, speed) : 2.5;
-          const canIntercept = !!(ip && b.energy > 8 + discipline * 4 && this.time >= (ai.defendRetryT || 0) && etaInt <= capDanger.etaClose + 0.35 + planning * 0.35);
+          const canIntercept = !!(ip && b.energy > 8 + discipline * 4 && this.time >= (ai.defendRetryT || 0) && etaInt <= capDanger.etaClose + 0.20 + planning * 0.25);
           const directNeeded = etaHome > Math.max(0.2, capDanger.etaClose - 0.15) || etaInt + 0.25 < etaHome;
           if (canIntercept && directNeeded) {
             ai.mode = 'cut'; ai.cutId = capDanger.enemy.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
