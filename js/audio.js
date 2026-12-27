@@ -159,11 +159,22 @@ export class Sfx {
       case 'tick':
         this._tone({ freq: 760, dur: 0.05, type: 'square', vol: 0.045, lp: 1800 });
         break;
-      case 'claim':
+      case 'claim': {
+        // Pitch rises with claimed area; big/huge claims add a short fuller flourish.
         this._tone({ freq: NOTE(2 + combo), endFreq: NOTE(9 + combo), dur: 0.12, type: 'triangle', vol: 0.11 });
         this._tone({ freq: NOTE(9 + combo), endFreq: NOTE(14 + combo), dur: 0.16, type: 'sine', vol: 0.08, delay: 0.07 });
         this._noise({ freq: 500, endFreq: 2400, dur: 0.2, vol: 0.07, delay: 0.02 });
+        if (opt.big) {
+          this._tone({ freq: NOTE(5 + combo), dur: 0.2, type: 'triangle', vol: 0.075, delay: 0.11 });
+          this._tone({ freq: NOTE(12 + combo), endFreq: NOTE(17 + combo), dur: 0.26, type: 'sine', vol: 0.07, delay: 0.16 });
+          this._noise({ freq: 900, endFreq: 4200, dur: 0.34, vol: 0.075, delay: 0.05 });
+        }
+        if (opt.huge) {
+          this._tone({ freq: NOTE(-5), endFreq: NOTE(0), dur: 0.42, type: 'sine', vol: 0.16, delay: 0.02 });
+          this._tone({ freq: NOTE(19 + Math.min(5, combo * 0.4)), dur: 0.32, type: 'triangle', vol: 0.06, delay: 0.26 });
+        }
         break;
+      }
       case 'cut':
         this._tone({ freq: 980, endFreq: 240, dur: 0.16, type: 'sawtooth', vol: 0.08, lp: 2000 });
         this._noise({ freq: 2600, endFreq: 500, dur: 0.16, vol: 0.15, q: 1.8 });
@@ -182,8 +193,13 @@ export class Sfx {
         this._tone({ freq: 520, endFreq: 180, dur: 0.22, type: 'triangle', vol: 0.08 });
         break;
       case 'danger':
+        // Short two-tap warning; when a rival is inside actual cut range add a lower, tighter tap.
         this._tone({ freq: 660, dur: 0.06, type: 'sine', vol: 0.05 });
         this._tone({ freq: 660, dur: 0.06, type: 'sine', vol: 0.04, delay: 0.13 });
+        if (opt.critical) {
+          this._tone({ freq: 440, dur: 0.07, type: 'triangle', vol: 0.06, delay: 0.25 });
+          this._tone({ freq: 520, dur: 0.06, type: 'sine', vol: 0.05, delay: 0.36 });
+        }
         break;
       case 'rivalry':
         this._tone({ freq: 430, endFreq: 620, dur: 0.16, type: 'triangle', vol: 0.1 });

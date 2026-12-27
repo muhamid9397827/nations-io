@@ -300,6 +300,15 @@ export class Renderer {
     // World-anchored terrain texture + tiny sampled minimap image rebuilt only when ownership changes.
     this._terrainTile = null;
     this._terrainPatternCache = null;
+    // Cached visible-region geometry (fills, smooth contours, inner shadows). Rebuilt only when the
+    // ownership version changes or the camera crosses a chunk boundary — never every frame.
+    this._geo = { key: '', fills: new Map(), borderPaths: new Map(), innerPaths: new Map(), selfOwner: 0 };
+    this._minimapVersion = null;
+    this._breaks = [];
+    this._anglePrev = new Map();
+    this._leadX = 0; this._leadY = 0;
+    this.trailCritical = false;
+    this.trailThreat = null;
     // Tiny sampled minimap image (≈200 px for the 800-cell grid), rebuilt only when ownership changes.
     this._mmRes = Math.min(200, GN);
     this._mmFactor = Math.ceil(GN / this._mmRes);
@@ -331,13 +340,17 @@ export class Renderer {
     this.seedHash = hashSeed(seed);
     this.fx.length = 0; this.rings.length = 0; this.texts.length = 0;
     this._claimFx.length = 0; this._collapseFx.length = 0; this._cracks.length = 0; this._castleFx.length = 0;
-    this.capitalThreat = null; this.trailDanger = 0;
+    this._breaks.length = 0; this._anglePrev.clear();
+    this.capitalThreat = null; this.trailDanger = 0; this.trailCritical = false; this.trailThreat = null;
     this.flashAlpha = 0; this.shakeAmp = 0;
     this._minimapOwner.fill(-1);
     this._minimapLast = -1e9;
     this._minimapSig = '';
+    this._minimapVersion = null;
     this._terrainTile = null;
     this._terrainPatternCache = null;
+    this._geo = { key: '', fills: new Map(), borderPaths: new Map(), innerPaths: new Map(), selfOwner: 0 };
+    this._leadX = 0; this._leadY = 0;
     if (snap) this.cam.snap = true;
   }
 
@@ -379,7 +392,8 @@ export class Renderer {
       switch (e.type) {
         case 'orb': {
           if (isLocal(e.id)) {
-            this.burst(e.x, e.y, '#8dffe0', 4, 130, 2.2, 0.35);
+            // Keep pickup feedback quiet: tiny burst only for combos, no confetti on every orb.
+            if (e.combo >= 2) this.burst(e.x, e.y, '#8dffe0', 2, 110, 1.8, 0.3);
             if (e.combo >= 2) this.text(e.x, e.y - 14, `+${e.amount}`, '#a9ffe8', 12 + Math.min(4, e.combo), 0.6);
             if (e.combo >= 3 && !localSound) localSound = { name: 'combo', combo: e.combo };
           }
@@ -387,37 +401,69 @@ export class Renderer {
         }
         case 'gold': {
           if (isLocal(e.id)) {
-            this.burst(e.x, e.y, '#ffe08a', 12, 220, 3, 0.55);
-            this.ring(e.x, e.y, 10, 58, '#ffd166', 0.45, 3);
+            this.burst(e.x, e.y, '#ffe08a', 7, 190, 2.6, 0.5);
+            this.ring(e.x, e.y, 10, 50, '#ffd166', 0.42, 2.6);
             this.text(e.x, e.y - 18, `+${e.amount}`, '#ffe08a', 17, 0.85);
           }
           break;
         }
         case 'claim': {
           const mine = isLocal(e.id);
-          const n = Math.min(26, 8 + e.cells * 0.5);
-          this.ring(e.x, e.y, 16, Math.min(170, 46 + e.cells * 1.6), mine ? '#9dffe6' : '#ffffff', 0.55, mine ? 4 : 2.5);
-          // Smooth colour wave spreading from the claim origin over the freshly painted region (~0.3s).
+          const cells = Math.max(1, e.cells || 1);
+          const big = cells >= 160;
+          const huge = cells >= 420;
+          const n = this.lowFx ? Math.min(14, 6 + cells * 0.2) : Math.min(big ? 32 : 26, 8 + cells * 0.42);
+          // Colour wave starts at the closure point where the trail met own land (fallback: centroid).
+          const ox = Number.isFinite(e.px) ? e.px : e.x;
+          const oy = Number.isFinite(e.py) ? e.py : e.y;
+          let runPath = null, maxD = 0;
+          if (e.runs && e.runs.length) {
+            runPath = new Path2D();
+            for (let r = 0; r + 2 < e.runs.length; r += 3) {
+              const gy = e.runs[r], gx = e.runs[r + 1], len = e.runs[r + 2];
+              // Stored in world-local coordinates (same space the territory layer is drawn in).
+              const rx = gx * GCELL, ry = gy * GCELL, rw = len * GCELL, rh = GCELL;
+              runPath.rect(rx, ry, rw + 0.3, rh + 0.3);
+              const nx = clamp(ox + GHALF, rx, rx + rw), ny = clamp(oy + GHALF, ry, ry + rh);
+              const d = Math.hypot(ox + GHALF - nx, oy + GHALF - ny);
+              if (d > maxD) maxD = d;
+            }
+          }
+          const waveR = clamp(Math.max(maxD + 40, Math.sqrt(cells) * GCELL * 0.85), 70, 1900);
+          this.ring(e.x, e.y, 16, Math.min(190 + (big ? 40 : 0), 46 + cells * 1.5), mine ? '#9dffe6' : '#ffffff', big ? 0.66 : 0.55, mine ? (big ? 5 : 4) : 2.5);
+          if (big) this.ring(ox, oy, 10, mine ? 120 : 84, mine ? '#d6fff5' : '#ffffff', 0.5, 2.6);
+          if (huge) {
+            this.ring(e.x, e.y, 34, 320, '#b6ffe9', 0.9, 6);
+            this.ring(e.x, e.y, 20, 200, '#ffe08a', 0.75, 3.2);
+          }
+          // Smooth colour wave spreading from the closure point over the freshly painted region.
           this._claimFx.push({
-            id: e.id, x: e.x, y: e.y,
-            r: clamp(Math.sqrt(Math.max(1, e.cells || 1)) * GCELL * 0.95, 70, 1700),
-            life: 0.3, max: 0.3,
+            id: e.id, x: ox, y: oy,
+            r: waveR, runPath, ownerCode: 0,
+            life: big ? 0.46 : 0.34, max: big ? 0.46 : 0.34,
           });
           if (this._claimFx.length > 18) this._claimFx.splice(0, this._claimFx.length - 18);
           if (mine) {
-            this.burst(e.x, e.y, '#a8ffe2', Math.round(n), 300, 3.2, 0.7);
-            if (e.stolen > 0) this.burst(e.x, e.y, '#ffd166', Math.round(Math.min(18, 6 + e.stolen * 0.5)), 260, 3, 0.65);
-            this.text(e.x, e.y - 26, `+${e.cells}`, '#b6ffe9', 20, 1.0);
-            if (e.stolen > 0) this.text(e.x, e.y - 52, e._stolenText || '', '#ffe08a', 14, 1.05);
-            this.flash('#7dffcf', 0.07); this.shake(3 + Math.min(7, e.cells * 0.08));
+            // Subtle "home again" ripple where the trail rejoined own land.
+            this.ring(ox, oy, 8, big ? 64 : 48, '#e6fffb', 0.42, 2.2);
+            this.burst(e.x, e.y, '#a8ffe2', Math.round(n), big ? 340 : 300, 3.2, 0.7);
+            if (e.stolen > 0) this.burst(e.x, e.y, '#ffd166', Math.round(Math.min(18, 6 + e.stolen * 0.45)), 260, 3, 0.65);
+            this.text(e.x, e.y - 26, `+${cells}`, '#b6ffe9', big ? 24 : 20, 1.05);
+            if (e.stolen > 0) this.text(e.x, e.y - (big ? 56 : 52), e._stolenText || '', '#ffe08a', big ? 16 : 14, 1.05);
+            if (huge) this.text(e.x, e.y - 82, e._hugeText || '', '#ffe9a8', 17, 1.25);
+            this.flash('#7dffcf', huge ? 0.14 : big ? 0.1 : 0.07);
+            this.shake(clamp(3 + Math.min(7, cells * 0.07) + (huge ? 5 : 0), 0, 15));
           }
           break;
         }
         case 'cut': {
           const mine = isLocal(e.id), byMe = isLocal(e.by);
           const col = byMe ? '#8dffd2' : '#ff9aa8';
-          this.burst(e.x, e.y, col, mine ? 20 : 9, 330, 3.4, 0.6);
-          this.ring(e.x, e.y, 10, mine ? 110 : 60, col, 0.42, 3.5);
+          this.burst(e.x, e.y, col, mine ? 22 : 9, 330, 3.4, 0.6);
+          this.ring(e.x, e.y, 10, mine ? 120 : 60, col, 0.46, 3.5);
+          // Clear break mark exactly where the trail was severed.
+          this._breaks.push({ x: e.x, y: e.y, color: col, life: mine ? 0.62 : 0.42, max: mine ? 0.62 : 0.42, big: mine || byMe });
+          if (this._breaks.length > 10) this._breaks.splice(0, this._breaks.length - 10);
           if (byMe) {
             this.text(e.x, e.y - 30, e._cutByText || 'CUT', '#8dffd2', 17, 0.85);
             this.flash('#7dffcf', 0.06); this.shake(4);
@@ -596,32 +642,36 @@ export class Renderer {
 
   _territoryOf(scene) {
     if (scene.territory && scene.territory.owner) return scene.territory;
-    if (scene.owner) return { owner: scene.owner };
+    if (scene.owner) return { owner: scene.owner, version: scene.territoryVersion };
     return null;
   }
 
-  _drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY) {
-    const terr = this._territoryOf(scene);
-    if (!terr) return;
-    const W = this.W, H = this.H;
-    const owner = terr.owner;
-    const players = scene.players || [];
-    const selfId = scene.selfId != null ? String(scene.selfId) : null;
-    const x0 = Math.max(0, Math.floor((camX - W / 2 / z + GHALF) / GCELL) - 1);
-    const x1 = Math.min(GN - 1, Math.ceil((camX + W / 2 / z + GHALF) / GCELL) + 1);
-    const y0 = Math.max(0, Math.floor((camY - H / 2 / z + GHALF) / GCELL) - 1);
-    const y1 = Math.min(GN - 1, Math.ceil((camY + H / 2 / z + GHALF) / GCELL) + 1);
-
-    // 1) Visible land paths per owner (world coordinates). No flag images are tiled inside land.
-    const fills = new Map();
-    for (let gy = y0; gy <= y1; gy++) {
+  /* Cheap fallback signature when a scene provides no ownership version. */
+  _regionHash(owner, gx0, gx1, gy0, gy1) {
+    let h = 2166136261;
+    for (let gy = gy0; gy <= gy1; gy++) {
       const row = gy * GN;
-      let gx = x0;
-      while (gx <= x1) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        h ^= owner[row + gx];
+        h = Math.imul(h, 16777619);
+      }
+    }
+    return h >>> 0;
+  }
+
+  /* Build cached visible-region geometry: per-owner land fills, deduplicated smooth border
+   * contours and full inner perimeters. All paths are stored in world-local coordinates
+   * (grid cell * GCELL) so they can be reused across frames without rebuilding. */
+  _buildGeo(owner, gx0, gx1, gy0, gy1, selfOwner, key) {
+    const fills = new Map();
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const row = gy * GN;
+      let gx = gx0;
+      while (gx <= gx1) {
         const ow = owner[row + gx];
         if (ow <= 0) { gx++; continue; }
         let end = gx + 1;
-        while (end <= x1 && owner[row + end] === ow) end++;
+        while (end <= gx1 && owner[row + end] === ow) end++;
         let path = fills.get(ow);
         if (!path) { path = new Path2D(); fills.set(ow, path); }
         // Overlap rows slightly so no grid seams show through; ownership grid stays exact.
@@ -629,16 +679,6 @@ export class Renderer {
         gx = end;
       }
     }
-
-    let selfOwner = 0;
-    if (selfId != null) {
-      for (let k = 0; k < players.length; k++) {
-        if (players[k] && String(players[k].id) === selfId) { selfOwner = k + 1; break; }
-      }
-    }
-
-    // 2) Contour tracing. `graphs` holds deduplicated shared borders for colour strokes;
-    // `innerGraphs` keeps every owner's full perimeter for clipped inner light/shadow.
     const VW = GN + 1;
     const graphs = new Map();
     const innerGraphs = new Map();
@@ -647,14 +687,14 @@ export class Renderer {
       if (!g) { g = { ax: [], ay: [], bx: [], by: [], out: new Map(), done: [] }; collection.set(ow, g); }
       const idx = g.ax.length;
       g.ax.push(ax); g.ay.push(ay); g.bx.push(bx); g.by.push(by); g.done.push(false);
-      const key = ay * VW + ax;
-      let list = g.out.get(key);
-      if (!list) { list = []; g.out.set(key, list); }
+      const k = ay * VW + ax;
+      let list = g.out.get(k);
+      if (!list) { list = []; g.out.set(k, list); }
       list.push(idx);
     };
-    for (let gy = y0; gy <= y1; gy++) {
+    for (let gy = gy0; gy <= gy1; gy++) {
       const row = gy * GN;
-      for (let gx = x0; gx <= x1; gx++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
         const i = row + gx;
         const ow = owner[i];
         if (ow <= 0) continue;
@@ -677,7 +717,8 @@ export class Renderer {
       const dx1 = b[0] - a[0], dy1 = b[1] - a[1], dx2 = c[0] - b[0], dy2 = c[1] - b[1];
       return dx1 * dy2 - dy1 * dx2 === 0 && dx1 * dx2 + dy1 * dy2 > 0;
     };
-    const tracePaths = (collection, tx, ty) => {
+    const toLocal = (v) => v * GCELL;
+    const traceLocal = (collection) => {
       const out = new Map();
       for (const [ow, g] of collection) {
         const n = g.ax.length;
@@ -715,36 +756,69 @@ export class Renderer {
               }
             }
           }
-          if (pts.length) addSmoothChain(path, pts, closed, tx, ty);
+          if (pts.length) addSmoothChain(path, pts, closed, toLocal, toLocal);
         }
         out.set(ow, path);
       }
       return out;
     };
-    const vx2s = (vx) => w2sX(vx * GCELL - GHALF);
-    const vy2s = (vy) => w2sY(vy * GCELL - GHALF);
-    const borderPaths = tracePaths(graphs, vx2s, vy2s);
-    const innerPaths = fills.size
-      ? tracePaths(innerGraphs, (vx) => vx * GCELL, (vy) => vy * GCELL)
-      : new Map();
+    const borderPaths = traceLocal(graphs);
+    const innerPaths = traceLocal(innerGraphs);
+    return { key, fills, borderPaths, innerPaths, selfOwner };
+  }
 
-    // 3) Topographic land fills (world-anchored so the texture stays fixed while the camera moves).
+  _drawTerritory(ctx, scene, w2sX, w2sY, z, camX, camY) {
+    const terr = this._territoryOf(scene);
+    if (!terr) return;
+    const W = this.W, H = this.H;
+    const owner = terr.owner;
+    const players = scene.players || [];
+    const selfId = scene.selfId != null ? String(scene.selfId) : null;
+    const x0 = Math.max(0, Math.floor((camX - W / 2 / z + GHALF) / GCELL) - 1);
+    const x1 = Math.min(GN - 1, Math.ceil((camX + W / 2 / z + GHALF) / GCELL) + 1);
+    const y0 = Math.max(0, Math.floor((camY - H / 2 / z + GHALF) / GCELL) - 1);
+    const y1 = Math.min(GN - 1, Math.ceil((camY + H / 2 / z + GHALF) / GCELL) + 1);
+
+    let selfOwner = 0;
+    if (selfId != null) {
+      for (let k = 0; k < players.length; k++) {
+        if (players[k] && String(players[k].id) === selfId) { selfOwner = k + 1; break; }
+      }
+    }
+
+    // Padded, chunk-aligned cell region so small camera moves reuse cached geometry.
+    const CH = 4;
+    const gx0 = Math.max(0, Math.floor(x0 / CH) * CH - CH);
+    const gx1 = Math.min(GN - 1, Math.ceil((x1 + 1) / CH) * CH + CH);
+    const gy0 = Math.max(0, Math.floor(y0 / CH) * CH - CH);
+    const gy1 = Math.min(GN - 1, Math.ceil((y1 + 1) / CH) * CH + CH);
+    const version = terr.version != null ? terr.version : (scene.territoryVersion != null ? scene.territoryVersion : null);
+    let psig = '';
+    for (let k = 0; k < players.length; k++) { const p = players[k]; psig += p ? (p.country || '') + ';' : '-;'; }
+    const vkey = version != null ? String(version) : 'h' + this._regionHash(owner, gx0, gx1, gy0, gy1);
+    const key = vkey + '|' + gx0 + ',' + gx1 + ',' + gy0 + ',' + gy1 + '|' + selfOwner + '|' + psig;
+    // Geometry is rebuilt only when ownership changes or the padded viewport enters new chunks.
+    if (this._geo.key !== key) this._geo = this._buildGeo(owner, gx0, gx1, gy0, gy1, selfOwner, key);
+    const fills = this._geo.fills, borderPaths = this._geo.borderPaths, innerPaths = this._geo.innerPaths;
+
+    // Everything below is drawn in world-local coordinates (local = world + GHALF).
     ctx.save();
     ctx.translate(w2sX(-GHALF), w2sY(-GHALF));
     ctx.scale(z, z);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
+
+    // 1) Topographic land fills (world-anchored texture stays fixed while the camera moves).
     const pat = this._terrainPattern();
     for (const [ow, path] of fills) {
       const pl = players[ow - 1];
       const country = pl ? pl.country : 'sy';
       const rgb = countryRgb(country);
-      const light = mixRgb(rgb, [255, 255, 255], 0.22);
-      const dark = mixRgb(rgb, [4, 10, 22], 0.36);
+      const light = mixRgb(rgb, [255, 255, 255], 0.2);
+      const dark = mixRgb(rgb, [4, 10, 22], 0.38);
       let style = rgbCss(rgb);
       const capX = pl ? Number(pl.capitalX) : NaN, capY = pl ? Number(pl.capitalY) : NaN;
       if (Number.isFinite(capX) && Number.isFinite(capY)) {
-        // World transform local coordinates: local = world + GHALF.
         const lx = capX + GHALF, ly = capY + GHALF;
         const span = clamp(Math.sqrt(Math.max(1, pl.cells || 300)) * GCELL * 0.62, 260, 1600);
         const grad = ctx.createRadialGradient(lx, ly, 0, lx, ly, span);
@@ -763,7 +837,8 @@ export class Renderer {
       ctx.fill(path);
       if (pat) { ctx.fillStyle = pat; ctx.fill(path); }
     }
-    // Calm inner lighting near borders + subtle inner shadow, clipped to each country's land.
+
+    // 2) Calm inner lighting near borders + subtle inner shadow, clipped to each country's land.
     if (innerPaths.size) {
       ctx.save();
       ctx.lineJoin = 'round'; ctx.lineCap = 'round';
@@ -772,21 +847,21 @@ export class Renderer {
         if (!fp) continue;
         ctx.save();
         ctx.clip(fp);
-        ctx.strokeStyle = 'rgba(255,255,255,0.075)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.07)';
         ctx.lineWidth = 26;
         ctx.stroke(ipath);
-        ctx.strokeStyle = 'rgba(2,8,18,0.22)';
+        ctx.strokeStyle = 'rgba(2,8,18,0.2)';
         ctx.lineWidth = 7;
         ctx.stroke(ipath);
         ctx.restore();
       }
       ctx.restore();
     }
-    // Smooth colour spread wave over freshly claimed cells (actual ownership already applied).
+
+    // 3) Smooth colour wave from the closure point over freshly claimed cells.
     if (this._claimFx.length) {
       const pad = 48;
-      const vx = camX - W / (2 * z) - pad;
-      const vy = camY - H / (2 * z) - pad;
+      const vx = camX - W / (2 * z) - pad, vy = camY - H / (2 * z) - pad;
       const vw = W / z + pad * 2, vh = H / z + pad * 2;
       const ownerById = new Map();
       for (let k = 0; k < players.length; k++) if (players[k]) ownerById.set(String(players[k].id), k + 1);
@@ -794,31 +869,50 @@ export class Renderer {
         if (fx.x + fx.r < vx || fx.x - fx.r > vx + vw || fx.y + fx.r < vy || fx.y - fx.r > vy + vh) continue;
         const ownerCode = ownerById.get(String(fx.id)) || 0;
         const path = ownerCode > 0 ? fills.get(ownerCode) : null;
-        if (!path) continue;
+        const pl = ownerCode > 0 ? players[ownerCode - 1] : null;
+        const rgb = countryRgb(pl ? pl.country : 'sy');
         const pr = clamp(1 - fx.life / fx.max, 0, 1);
+        // Immediate ownership tint over the exact new cells (fades as the wave crosses them).
+        if (fx.runPath) {
+          const flashA = 0.42 * Math.pow(1 - pr, 1.8);
+          if (flashA > 0.015) {
+            ctx.save();
+            ctx.globalAlpha = flashA;
+            ctx.fillStyle = rgbCss(mixRgb(rgb, [255, 255, 255], 0.62));
+            ctx.fill(fx.runPath);
+            ctx.restore();
+          }
+        }
+        if (!path) continue;
         const ease = 1 - Math.pow(1 - pr, 2.3);
         const wave = Math.max(0, fx.r * ease);
-        const soft = Math.max(18, fx.r * 0.16);
+        const soft = Math.max(20, fx.r * 0.15);
         const px = fx.x + GHALF, py = fx.y + GHALF;
         ctx.save();
         ctx.clip(path);
-        const veil = 0.46 * (1 - clamp((pr - 0.72) / 0.28, 0, 1));
+        const veil = 0.38 * (1 - clamp((pr - 0.72) / 0.28, 0, 1));
         const g = ctx.createRadialGradient(px, py, Math.max(0, wave - soft), px, py, wave + soft);
         g.addColorStop(0, 'rgba(4, 10, 20, 0)');
-        g.addColorStop(0.55, 'rgba(4, 10, 20, 0.035)');
-        g.addColorStop(0.8, `rgba(4, 10, 20, ${veil * 0.55})`);
-        g.addColorStop(1, `rgba(4, 10, 20, ${veil})`);
+        g.addColorStop(0.55, 'rgba(4, 10, 20, 0.03)');
+        g.addColorStop(0.8, 'rgba(4, 10, 20, ' + (veil * 0.55) + ')');
+        g.addColorStop(1, 'rgba(4, 10, 20, ' + veil + ')');
         ctx.fillStyle = g;
         ctx.fillRect(vx + GHALF, vy + GHALF, vw, vh);
         if (wave > 2) {
-          ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 * (1 - pr)})`;
-          ctx.lineWidth = 3.5;
-          ctx.beginPath(); ctx.arc(px, py, wave, 0, TAU); ctx.stroke();
+          const band = Math.max(10, fx.r * 0.045);
+          const ring = ctx.createRadialGradient(px, py, Math.max(0, wave - band), px, py, wave + band);
+          ring.addColorStop(0, 'rgba(255,255,255,0)');
+          ring.addColorStop(0.5, 'rgba(255,255,255,' + (0.42 * (1 - pr)) + ')');
+          ring.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = ring;
+          const rr = wave + band + 2;
+          ctx.fillRect(px - rr, py - rr, rr * 2, rr * 2);
         }
         ctx.restore();
       }
     }
-    // Collapse fade: the severed region keeps its old colour briefly (~0.5s) then turns neutral.
+
+    // 4) Collapse fade: the severed region keeps its old colour briefly (~0.5s) then turns neutral.
     if (this._collapseFx.length) {
       const pad = 60;
       const vx = camX - W / (2 * z) - pad, vy = camY - H / (2 * z) - pad;
@@ -834,7 +928,7 @@ export class Renderer {
         ctx.fillStyle = rgbCss(mixRgb(rgb, [255, 255, 255], 0.06));
         for (let r = 0; r + 2 < fx.runs.length; r += 3) {
           const gy = fx.runs[r], gx = fx.runs[r + 1], len = fx.runs[r + 2];
-          const rx = gx * GCELL, ry = gy * GCELL; // local = world + GHALF under the world transform
+          const rx = gx * GCELL, ry = gy * GCELL;
           const rw = len * GCELL, rh = GCELL + 0.35;
           if (rx + rw < vx + GHALF || rx > vx + GHALF + vw || ry + rh < vy + GHALF || ry > vy + GHALF + vh) continue;
           ctx.fillRect(rx, ry, rw + 0.25, rh);
@@ -842,44 +936,47 @@ export class Renderer {
         ctx.restore();
       }
     }
-    ctx.restore();
 
-    // 4) Borders: continuous smooth contours (cyan/white glow for the local country,
-    // country-coloured outlines for rivals, dark halo for contrast).
+    // 5) Borders: continuous smooth contours. Rivals get dim country-coloured lines; the local
+    // country gets a subtle connected glow so it stands out without heavy neon.
     const selfPath = selfOwner ? borderPaths.get(selfOwner) : null;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(3, 8, 18, 0.5)';
-    ctx.lineWidth = 4.2;
+    const px = 1 / z; // one screen pixel in local units (keeps border weight constant while zooming)
     for (const [ow, path] of borderPaths) {
-      if (ow !== selfOwner) ctx.stroke(path);
+      if (ow === selfOwner) continue;
+      ctx.strokeStyle = 'rgba(3, 8, 18, 0.42)';
+      ctx.lineWidth = 3.4 * px;
+      ctx.stroke(path);
     }
     for (const [ow, path] of borderPaths) {
       if (ow === selfOwner) continue;
       const pl = players[ow - 1];
-      ctx.strokeStyle = countryColor(pl ? pl.country : 'sy');
-      ctx.lineWidth = 2.2;
+      const rgb = countryRgb(pl ? pl.country : 'sy');
+      ctx.strokeStyle = rgbCss(mixRgb(rgb, [255, 255, 255], 0.34), 0.8);
+      ctx.lineWidth = 1.7 * px;
       ctx.stroke(path);
     }
     if (selfPath) {
       const time = scene.time || 0;
       const pulse = 0.5 + 0.5 * Math.sin(time * 3.2);
       ctx.strokeStyle = 'rgba(3, 8, 18, 0.45)';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 5.5 * px;
       ctx.stroke(selfPath);
-      ctx.strokeStyle = `rgba(125, 243, 255, ${0.16 + 0.1 * pulse})`;
-      ctx.lineWidth = 13 + 4 * pulse;
+      ctx.strokeStyle = 'rgba(125, 243, 255, ' + (0.14 + 0.08 * pulse).toFixed(3) + ')';
+      ctx.lineWidth = (11 + 3 * pulse) * px;
       ctx.stroke(selfPath);
-      ctx.strokeStyle = `rgba(125, 243, 255, ${0.35 + 0.25 * pulse})`;
-      ctx.lineWidth = 7.5 + 2.5 * pulse;
+      ctx.strokeStyle = 'rgba(125, 243, 255, ' + (0.32 + 0.2 * pulse).toFixed(3) + ')';
+      ctx.lineWidth = (6.5 + 2 * pulse) * px;
       ctx.stroke(selfPath);
       ctx.strokeStyle = 'rgba(205, 251, 255, 0.95)';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.2 * px;
       ctx.stroke(selfPath);
       ctx.strokeStyle = '#f4feff';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.6 * px;
       ctx.stroke(selfPath);
     }
+    ctx.restore();
     ctx.restore();
   }
 
@@ -1234,20 +1331,28 @@ export class Renderer {
         leadY = (local.vy / sp) * lead;
       }
     }
-    return { tx: target.x + leadX, ty: target.y + leadY, zoom, attract };
+    return { bx: target.x, by: target.y, leadX, leadY, tx: target.x + leadX, ty: target.y + leadY, zoom, attract };
   }
 
   _updateCamera(target, dt, instant = false) {
     const c = this.cam;
     if (instant || c.snap) {
+      this._leadX = target.leadX || 0; this._leadY = target.leadY || 0;
       c.x = target.tx; c.y = target.ty; c.zoom = target.zoom; c.snap = false;
       return;
     }
-    // Responsive, smooth follow without a rubber-band feel; zoom eases slowly to avoid jumps.
-    const k = 1 - Math.exp(-11.5 * Math.min(dt, 0.05));
-    c.x += (target.tx - c.x) * k;
-    c.y += (target.ty - c.y) * k;
-    c.zoom += (target.zoom - c.zoom) * (1 - Math.exp(-2.8 * Math.min(dt, 0.05)));
+    const step = Math.min(dt, 0.05);
+    // Smooth the velocity lookahead separately so sharp turns never jerk the view sideways.
+    const lk = 1 - Math.exp(-4.5 * step);
+    this._leadX += ((target.leadX || 0) - this._leadX) * lk;
+    this._leadY += ((target.leadY || 0) - this._leadY) * lk;
+    const tx = (target.bx != null ? target.bx : target.tx) + this._leadX;
+    const ty = (target.by != null ? target.by : target.ty) + this._leadY;
+    // Responsive, lag-free follow; zoom eases slowly so field-of-view growth is never distracting.
+    const k = 1 - Math.exp(-13 * step);
+    c.x += (tx - c.x) * k;
+    c.y += (ty - c.y) * k;
+    c.zoom += (target.zoom - c.zoom) * (1 - Math.exp(-2.2 * step));
   }
 
   /* ------------------------------------------------------------- update FX */
@@ -1282,11 +1387,17 @@ export class Renderer {
     for (let i = this._castleFx.length - 1; i >= 0; i--) {
       const f = this._castleFx[i]; f.life -= dt; if (f.life <= 0) this._castleFx.splice(i, 1);
     }
+    for (let i = this._breaks.length - 1; i >= 0; i--) {
+      const f = this._breaks[i]; f.life -= dt; if (f.life <= 0) this._breaks.splice(i, 1);
+    }
   }
 
   /* ----------------------------------------------------------------- render */
-  /* How close is the nearest rival to our live trail? 0 = safe, 1 = about to cut us. */
+  /* How close is the nearest rival to a point of our live trail that they can actually reach?
+   * 0 = safe, 1 = touching/cutting. Also remembers the threatened trail point for the warning UI. */
   _trailDanger(scene, selfP) {
+    this.trailThreat = null;
+    this.trailCritical = false;
     let pts = null, flat = false;
     if (selfP.trail && selfP.trail.length >= 2) pts = selfP.trail;
     else if (scene.trailMap) {
@@ -1295,21 +1406,61 @@ export class Renderer {
     }
     if (!pts) return 0;
     const n = flat ? pts.length / 2 : pts.length;
-    let best2 = 1e18;
+    let best2 = 1e18, bx = 0, by = 0;
     for (const e of scene.players || []) {
       if (!e.alive || e === selfP) continue;
       const ex = e.x, ey = e.y;
-      const px = ex + (e.vx || 0) * 0.22, py = ey + (e.vy || 0) * 0.22;
-      const stepN = n > 24 ? 2 : 1;
+      // Rivals near the perimeter of our trail are the only realistic cut threats; skip far ones.
+      const stepN = n > 40 ? 2 : 1;
       for (let i = 0; i < n; i += stepN) {
         const tx = flat ? pts[i * 2] : pts[i].x, ty = flat ? pts[i * 2 + 1] : pts[i].y;
-        const d1 = (tx - ex) * (tx - ex) + (ty - ey) * (ty - ey);
-        if (d1 < best2) best2 = d1;
-        const d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py);
-        if (d2 < best2) best2 = d2;
+        const dx = tx - ex, dy = ty - ey;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < best2) { best2 = d2; bx = tx; by = ty; }
       }
     }
-    return clamp(1 - Math.sqrt(best2) / 160, 0, 1);
+    const d = Math.sqrt(best2);
+    // Progressive bands: gentle notice beyond 130px, stronger under ~70px, critical inside cut range (~30px).
+    const level = d >= 150 ? 0 : clamp(1 - d / 150, 0, 1);
+    if (level > 0) {
+      this.trailThreat = { x: bx, y: by, d };
+      this.trailCritical = d < 34;
+    }
+    return level;
+  }
+
+  /* Clear break mark when a trail is severed: a glowing gap with two recoiling slash strokes. */
+  _drawBreaks(ctx, w2sX, w2sY, z) {
+    if (!this._breaks.length) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const f of this._breaks) {
+      const k = clamp(1 - f.life / f.max, 0, 1); // 0 → 1 over its lifetime
+      const a = 1 - k;
+      const X = w2sX(f.x), Y = w2sY(f.y);
+      const R = Math.max(14, (f.big ? 44 : 28) * Math.min(1.6, Math.max(0.7, z)) * (0.55 + k * 0.75));
+      ctx.save();
+      ctx.translate(X, Y);
+      ctx.globalAlpha = a;
+      // Dark gap core so the line visibly snaps rather than just sparkles.
+      ctx.fillStyle = 'rgba(4, 9, 20, ' + (0.72 * a).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(0, 0, R * 0.34, 0, TAU); ctx.fill();
+      // Two diagonal slash strokes crossing at the cut point.
+      ctx.strokeStyle = f.color;
+      ctx.lineWidth = Math.max(2, (f.big ? 5.5 : 3.5) * Math.min(1.4, z + 0.3));
+      ctx.beginPath();
+      ctx.moveTo(-R * 0.7, -R * 0.52); ctx.lineTo(R * 0.7, R * 0.52);
+      ctx.moveTo(R * 0.62, -R * 0.64); ctx.lineTo(-R * 0.62, R * 0.64);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.85 * a).toFixed(3) + ')';
+      ctx.lineWidth = Math.max(1.2, 2 * Math.min(1.3, z + 0.25));
+      ctx.beginPath();
+      ctx.moveTo(-R * 0.42, -R * 0.3); ctx.lineTo(R * 0.42, R * 0.3);
+      ctx.moveTo(R * 0.36, -R * 0.38); ctx.lineTo(-R * 0.36, R * 0.38);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   render(scene, opts = {}, dt = 0.016) {
@@ -1402,10 +1553,10 @@ export class Renderer {
     ctx.fillRect(cx - ringS, cy - ringS, ringS * 2, ringS * 2);
     ctx.restore();
 
-    // Dust motes
+    // Dust motes (kept sparse so they never distract from flags and trails)
     ctx.save();
     ctx.fillStyle = hexA(TH.ring2, 0.5);
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < (this.lowFx ? 8 : 12); i++) {
       const h = (this.seedHash + i * 7919) >>> 0;
       const a = ((h % 360) / 180) * Math.PI + t * 0.01 * (((h >> 9) % 3) + 1);
       const rad = (0.15 + ((h >> 3) % 75) / 100) * R;
@@ -1451,6 +1602,10 @@ export class Renderer {
     /* --------------------------------------------------------------- trails */
     const alive = (scene.players || []).filter((p) => p.alive);
     const trailMap = scene.trailMap || null;
+    const selfState = (!attract && scene.selfId != null) ? (alive.find((p) => String(p.id) === String(scene.selfId)) || null) : null;
+    const trailDangerNow = (selfState && scene.state === 'playing') ? this._trailDanger(scene, selfState) : 0;
+    const critNow = this.trailCritical;
+    const alertPulse = 0.5 + 0.5 * Math.sin(t * (critNow ? 13 : 7));
     ctx.save();
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     for (const p of alive) {
@@ -1460,30 +1615,110 @@ export class Renderer {
       if (!flat && !pts) continue;
       const col = countryColor(p.country);
       const isSelf = !attract && String(p.id) === String(scene.selfId);
+      const nPts = flat ? (flat.length >> 1) : pts.length;
+      if (!nPts) continue;
+      const pxAt = (i) => (flat ? flat[i * 2] : pts[i].x);
+      const pyAt = (i) => (flat ? flat[i * 2 + 1] : pts[i].y);
+      // Continuous smooth line (quadratic chain through midpoints) flowing naturally into the head.
       const tracePath = () => {
         ctx.beginPath();
-        if (flat) {
-          ctx.moveTo(w2sX(flat[0]), w2sY(flat[1]));
-          for (let i = 2; i < flat.length; i += 2) ctx.lineTo(w2sX(flat[i]), w2sY(flat[i + 1]));
-        } else {
-          ctx.moveTo(w2sX(pts[0].x), w2sY(pts[0].y));
-          for (let i = 1; i < pts.length; i++) ctx.lineTo(w2sX(pts[i].x), w2sY(pts[i].y));
+        ctx.moveTo(w2sX(pxAt(0)), w2sY(pyAt(0)));
+        const headX = w2sX(p.x), headY = w2sY(p.y);
+        if (nPts >= 3) {
+          for (let i = 1; i < nPts - 1; i++) {
+            const ax = w2sX(pxAt(i)), ay = w2sY(pyAt(i));
+            const bx = w2sX(pxAt(i + 1)), by = w2sY(pyAt(i + 1));
+            ctx.quadraticCurveTo(ax, ay, (ax + bx) * 0.5, (ay + by) * 0.5);
+          }
+          const lx = w2sX(pxAt(nPts - 1)), ly = w2sY(pyAt(nPts - 1));
+          ctx.quadraticCurveTo(lx, ly, (lx + headX) * 0.5, (ly + headY) * 0.5);
+        } else if (nPts === 2) {
+          ctx.lineTo(w2sX(pxAt(1)), w2sY(pyAt(1)));
         }
-        ctx.lineTo(w2sX(p.x), w2sY(p.y));
+        ctx.lineTo(headX, headY);
       };
+      // Progressive warning tint on our own trail as a rival closes into cut range.
+      const alert = isSelf ? trailDangerNow : 0;
       ctx.save();
       tracePath();
-      ctx.strokeStyle = 'rgba(4, 9, 20, 0.45)'; ctx.lineWidth = (11 + (isSelf ? 3 : 0)) * z; ctx.stroke();
+      // Soft outer glow.
       ctx.save();
-      ctx.globalAlpha = isSelf ? 0.42 : 0.3; ctx.strokeStyle = col;
-      ctx.lineWidth = (12 + (isSelf ? 3 : 0)) * z;
+      ctx.globalAlpha = (isSelf ? 0.34 : 0.22) + (alert > 0.4 ? 0.12 * alertPulse : 0);
+      ctx.strokeStyle = alert > 0.4 ? (critNow ? '#ff6b7f' : '#ffc95c') : col;
+      ctx.lineWidth = (14 + (isSelf ? 3 : 0)) * z;
       ctx.stroke();
       ctx.restore();
-      ctx.strokeStyle = col; ctx.lineWidth = (7.5 + (isSelf ? 1.5 : 0)) * z; ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 2.4 * z; ctx.stroke();
+      // Dark under-stroke keeps the line readable over any land colour.
+      ctx.strokeStyle = 'rgba(4, 9, 20, 0.42)';
+      ctx.lineWidth = (10 + (isSelf ? 2 : 0)) * z;
+      ctx.stroke();
+      // Body.
+      ctx.strokeStyle = col;
+      ctx.lineWidth = (7.4 + (isSelf ? 1.4 : 0)) * z;
+      ctx.stroke();
+      // Warning overlay on body (amber ? red as the threat tightens).
+      if (alert > 0.42) {
+        ctx.save();
+        ctx.strokeStyle = critNow ? '#ff7a8d' : '#ffd166';
+        ctx.globalAlpha = clamp((alert - 0.42) / 0.4, 0, 1) * (0.55 + 0.35 * alertPulse);
+        ctx.lineWidth = (7.4 + 1.4) * z;
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Bright inner core.
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 2.2 * z;
+      ctx.stroke();
+      // Moving shimmer travelling toward the character (subtle; skipped on low-end devices).
+      if (!this.lowFx) {
+        ctx.save();
+        ctx.setLineDash([10 * z, 22 * z]);
+        ctx.lineDashOffset = -t * 92 * z - (isSelf ? 0 : 17);
+        ctx.strokeStyle = alert > 0.42
+          ? 'rgba(255, 246, 222, ' + (0.5 + 0.35 * alertPulse).toFixed(3) + ')'
+          : (isSelf ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.34)');
+        ctx.lineWidth = (isSelf ? 2.6 : 2) * z;
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.restore();
+      // Soft land-start junction: the trail grows out of the country's land instead of starting abruptly.
+      {
+        const jx = w2sX(pxAt(0)), jy = w2sY(pyAt(0));
+        const jr = (isSelf ? 17 : 12) * z;
+        const jg = ctx.createRadialGradient(jx, jy, 0, jx, jy, jr);
+        jg.addColorStop(0, hexA(col, isSelf ? 0.55 : 0.4));
+        jg.addColorStop(0.55, hexA(col, 0.2));
+        jg.addColorStop(1, hexA(col, 0));
+        ctx.save();
+        ctx.fillStyle = jg; ctx.beginPath(); ctx.arc(jx, jy, jr, 0, TAU); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.72)'; ctx.beginPath(); ctx.arc(jx, jy, Math.max(1.2, 2.1 * z), 0, TAU); ctx.fill();
+        ctx.restore();
+      }
     }
     ctx.restore();
+    // Break marks rendered above trails, below the flags.
+    this._drawBreaks(ctx, w2sX, w2sY, z);
+    // Clearly marks the threatened point on our trail; pulses harder once inside cut range.
+    if (selfState && this.trailThreat) {
+      const th = this.trailThreat;
+      const X = w2sX(th.x), Y = w2sY(th.y);
+      const pr = (26 + 10 * alertPulse + (critNow ? 7 : 0)) * Math.max(0.55, Math.min(1.3, z));
+      ctx.save();
+      ctx.strokeStyle = critNow
+        ? 'rgba(255, 96, 118, ' + (0.55 + 0.4 * alertPulse).toFixed(3) + ')'
+        : 'rgba(255, 190, 90, ' + (0.28 + 0.32 * alertPulse).toFixed(3) + ')';
+      ctx.lineWidth = Math.max(1.6, (critNow ? 3.4 : 2.4) * Math.max(0.6, z));
+      if (!critNow) ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(X, Y, pr, 0, TAU); ctx.stroke();
+      if (critNow) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(255, 220, 220, ' + (0.32 + 0.3 * alertPulse).toFixed(3) + ')';
+        ctx.lineWidth = Math.max(1, 1.6 * z);
+        ctx.beginPath(); ctx.arc(X, Y, pr + 7, 0, TAU); ctx.stroke();
+      }
+      ctx.restore();
+    }
 
     /* ----------------------------------------------------------------- orbs */
     const orbList = scene.orbs || [];
@@ -1622,60 +1857,113 @@ export class Renderer {
       : (scene.rivalries ? scene.rivalries.find((r) => String(r.id) === String(scene.selfId)) : null);
     const rivTargetId = activeRiv && activeRiv.targetId != null ? String(activeRiv.targetId) : null;
     const auraZ = Math.max(0.72, z);
+    if (!this._leanMap) this._leanMap = new Map();
     for (const p of headOrder) {
       const X = w2sX(p.x), Y = w2sY(p.y);
       const local = !attract && String(p.id) === String(scene.selfId);
-      const flagScale = local ? Math.max(0.9, z * 1.18) : Math.max(0.72, z);
-      const w = 58 * flagScale, h = Math.max(18, 38 * flagScale);
+      const flagScale = local ? Math.max(0.96, z * 1.22) : Math.max(0.8, z * 1.04);
+      const w = 58 * flagScale, h = Math.max(19, 38 * flagScale);
       if (X < -w * 2 || X > W + w * 2 || Y < -h * 2 || Y > H + h * 2) continue;
       const img = FLAG_IMAGES[p.country] || FLAG_IMAGES.sy;
       const col = countryColor(p.country);
-      const wob = Math.sin(t * 2.4 + (p.x + p.y) * 0.012) * 0.03;
-      const tilt = clamp((p.vx || 0) / 380, -1, 1) * 0.055 + wob;
-      // Local player beacon: pulsing halo + rotating dashed ring under the flag.
+      const pid = String(p.id);
+      // Lean into turns: smooth the heading's angular velocity so quick direction changes tilt the
+      // flag briefly and settle again, with a tiny idle flutter on top.
+      const ang = Number.isFinite(p.angle) ? p.angle : 0;
+      let prevA = this._anglePrev.get(pid);
+      if (prevA == null) prevA = ang;
+      let da = ang - prevA;
+      while (da > Math.PI) da -= TAU;
+      while (da < -Math.PI) da += TAU;
+      this._anglePrev.set(pid, ang);
+      if (this._anglePrev.size > 64) this._anglePrev.clear();
+      const turnRate = (dt > 0.001 && dt < 0.2) ? clamp(da / dt, -10, 10) : 0;
+      const prevLean = this._leanMap.get(pid) || 0;
+      const leanTarget = clamp(turnRate * 0.045, -0.2, 0.2);
+      const tiltLean = prevLean + (leanTarget - prevLean) * (1 - Math.exp(-13 * Math.max(0.001, Math.min(dt, 0.05))));
+      this._leanMap.set(pid, tiltLean);
+      if (this._leanMap.size > 64) this._leanMap.clear();
+      const speedNow = Math.hypot(p.vx || 0, p.vy || 0);
+      const wob = Math.sin(t * (2.4 + Math.min(2, speedNow / 260)) + (p.x + p.y) * 0.012) * 0.028;
+      const tilt = tiltLean + wob;
+
+      // Local player marker: lighter halo, crisp ring and a small heading chevron (no heavy glow).
       if (local) {
-        const br = (31 + 3.5 * Math.sin(t * 4.2)) * auraZ;
+        const br = (32 + 2.4 * Math.sin(t * 4.2)) * auraZ;
         ctx.save();
-        const halo = ctx.createRadialGradient(X, Y, br * 0.35, X, Y, br * 1.55);
-        halo.addColorStop(0, 'rgba(160, 247, 255, 0.24)'); halo.addColorStop(0.6, 'rgba(160, 247, 255, 0.11)'); halo.addColorStop(1, 'rgba(160, 247, 255, 0)');
-        ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(X, Y, br * 1.55, 0, TAU); ctx.fill();
-        ctx.strokeStyle = 'rgba(205, 251, 255, 0.95)'; ctx.lineWidth = Math.max(2, 2.6 * auraZ);
+        const halo = ctx.createRadialGradient(X, Y, br * 0.5, X, Y, br * 1.5);
+        halo.addColorStop(0, 'rgba(150, 244, 255, 0.16)');
+        halo.addColorStop(0.62, 'rgba(150, 244, 255, 0.07)');
+        halo.addColorStop(1, 'rgba(150, 244, 255, 0)');
+        ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(X, Y, br * 1.5, 0, TAU); ctx.fill();
+        ctx.strokeStyle = 'rgba(215, 252, 255, 0.94)'; ctx.lineWidth = Math.max(1.8, 2.3 * auraZ);
         ctx.beginPath(); ctx.arc(X, Y, br, 0, TAU); ctx.stroke();
-        ctx.strokeStyle = 'rgba(125, 243, 255, 0.8)'; ctx.lineWidth = Math.max(1.4, 2 * auraZ);
-        ctx.setLineDash([7 * auraZ, 8 * auraZ]); ctx.lineDashOffset = -t * 34 * auraZ;
-        ctx.beginPath(); ctx.arc(X, Y, br + 7 * auraZ, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = 'rgba(125, 243, 255, 0.62)'; ctx.lineWidth = Math.max(1.2, 1.7 * auraZ);
+        ctx.setLineDash([6 * auraZ, 9 * auraZ]); ctx.lineDashOffset = -t * 26 * auraZ;
+        ctx.beginPath(); ctx.arc(X, Y, br + 6.5 * auraZ, 0, TAU); ctx.stroke();
         ctx.setLineDash([]);
+        // Heading chevron riding on the ring, pointing where movement input is steering.
+        ctx.translate(X + Math.cos(ang) * (br + 6.5 * auraZ), Y + Math.sin(ang) * (br + 6.5 * auraZ));
+        ctx.rotate(ang);
+        const cs = 5.2 * auraZ;
+        ctx.fillStyle = '#eafdff';
+        ctx.beginPath(); ctx.moveTo(cs, 0); ctx.lineTo(-cs * 0.7, -cs * 0.78); ctx.lineTo(-cs * 0.25, 0); ctx.lineTo(-cs * 0.7, cs * 0.78); ctx.closePath(); ctx.fill();
         ctx.restore();
       }
-      // soft ground shadow
-      ctx.save();
-      ctx.globalAlpha = 0.35; ctx.fillStyle = '#000';
-      ctx.beginPath(); ctx.ellipse(X, Y + h * 0.5 + 4 * z, w * 0.42, 7 * z, 0, 0, TAU); ctx.fill();
-      ctx.restore();
+
+      // Soft elevation shadow beneath the flag (drawn as a blurred ellipse, never a hard disc).
+      {
+        const shR = w * 0.46, shY = Y + h * 0.5 + 5 * z;
+        const sg = ctx.createRadialGradient(X, shY, 0, X, shY, shR);
+        sg.addColorStop(0, local ? 'rgba(0,0,0,0.42)' : 'rgba(0,0,0,0.34)');
+        sg.addColorStop(0.62, 'rgba(0,0,0,0.18)');
+        sg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.save();
+        ctx.translate(X, shY);
+        ctx.scale(1, 0.34);
+        ctx.translate(-X, -shY);
+        ctx.fillStyle = sg;
+        ctx.beginPath(); ctx.arc(X, shY, shR, 0, TAU); ctx.fill();
+        ctx.restore();
+      }
+
+      // Flexible flag: slight per-slice flutter that grows with speed/dash while the image stays crisp.
       ctx.save();
       ctx.translate(X, Y);
       ctx.rotate(tilt);
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'; ctx.shadowBlur = 14 * z; ctx.shadowOffsetY = 6 * z;
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * z));
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)'; ctx.shadowBlur = 10 * z; ctx.shadowOffsetY = 5 * z;
+      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * flagScale));
       ctx.fillStyle = 'rgba(3, 7, 15, 0.85)'; ctx.fill();
       ctx.restore();
       ctx.save();
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * z));
+      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * flagScale));
       ctx.clip();
-      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      const slices = 4, sw = w / slices;
+      const flutter = 0.5 + Math.min(1, speedNow / 240);
+      for (let k = 0; k < slices; k++) {
+        const u = (k + 0.5) / slices - 0.5;
+        const dy = Math.sin(t * 5.2 + p.x * 0.01 + k * 0.9) * h * 0.028 * flutter * (0.4 + Math.abs(u)) + (p.dashTime > 0 ? h * 0.035 : 0);
+        const dx = Math.cos(t * 3.6 + k * 1.1 + p.y * 0.008) * w * 0.012 * flutter * u;
+        ctx.drawImage(img, k * (img.width / slices), 0, img.width / slices, img.height, -w / 2 + k * sw + dx - 0.6, -h / 2 + dy, sw + 1.2, h);
+      }
       const gloss = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
-      gloss.addColorStop(0, 'rgba(255,255,255,0.2)'); gloss.addColorStop(0.35, 'rgba(255,255,255,0.02)'); gloss.addColorStop(1, 'rgba(0,0,0,0.2)');
+      gloss.addColorStop(0, 'rgba(255,255,255,0.16)'); gloss.addColorStop(0.35, 'rgba(255,255,255,0.01)'); gloss.addColorStop(1, 'rgba(0,0,0,0.22)');
       ctx.fillStyle = gloss; ctx.fillRect(-w / 2, -h / 2, w, h);
       if (p.hitFlash > 0) {
-        ctx.fillStyle = `rgba(255, 90, 110, ${clamp(p.hitFlash * 1.8, 0, 0.65)})`;
+        ctx.fillStyle = 'rgba(255, 90, 110, ' + clamp(p.hitFlash * 1.8, 0, 0.65).toFixed(3) + ')';
         ctx.fillRect(-w / 2, -h / 2, w, h);
       }
       ctx.restore();
       roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * flagScale));
-      ctx.strokeStyle = local ? '#b9f7ff' : 'rgba(255, 255, 255, 0.8)';
-      ctx.lineWidth = local ? Math.max(2, 2.8 * flagScale) : Math.max(1.4, 1.8 * flagScale);
+      ctx.strokeStyle = local ? '#b9f7ff' : 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = local ? Math.max(2, 2.7 * flagScale) : Math.max(1.3, 1.6 * flagScale);
       ctx.stroke();
+      // Subtle country-colour underline keeps rival flags distinguishable without extra glow.
+      if (!local) {
+        ctx.strokeStyle = hexA(col, 0.85); ctx.lineWidth = Math.max(1.2, 2 * flagScale);
+        ctx.beginPath(); ctx.moveTo(-w * 0.36, h / 2 + 2.4 * flagScale); ctx.lineTo(w * 0.36, h / 2 + 2.4 * flagScale); ctx.stroke();
+      }
       ctx.restore();
 
       // Small golden crown above the current leader's flag.
@@ -1794,27 +2082,34 @@ export class Renderer {
       for (const lb of labels) {
         const p = lb.p;
         const name = String(p.name || '');
-        const fs = lb.local ? 12.5 : 11.5;
-        ctx.font = `700 ${fs}px "Segoe UI", Tahoma, Arial, sans-serif`;
+        const fs = lb.local ? 12.5 : 10.5;
+        const ratio = clamp((p.energy || 0) / 180, 0, 1);
+        ctx.font = `${lb.local ? 800 : 600} ${fs}px "Segoe UI", Tahoma, Arial, sans-serif`;
         const tw = ctx.measureText(name).width;
-        const pillW = tw + (lb.local ? 22 : 16), pillH = lb.local ? 22 : 20;
-        const topY = lb.Y - lb.halfH - (lb.shielded ? 18 * z : 0) - pillH - 9;
+        const pillW = tw + (lb.local ? 22 : 14), pillH = lb.local ? 22 : 18;
+        const topY = lb.Y - lb.halfH - (lb.shielded ? 18 * z : 0) - pillH - 8 - (lb.local ? 0 : 4);
         const px = lb.X - pillW / 2;
         ctx.save();
-        ctx.globalAlpha = 0.94;
+        // Rivals: light, quiet labels. Local player: one crisp, bright pill that always reads first.
+        ctx.globalAlpha = lb.local ? 0.96 : 0.82;
         roundRectPath(ctx, px, topY, pillW, pillH, pillH / 2);
-        ctx.fillStyle = lb.local ? 'rgba(6, 25, 42, 0.86)' : 'rgba(5, 11, 24, 0.7)';
+        ctx.fillStyle = lb.local ? 'rgba(6, 25, 42, 0.86)' : 'rgba(5, 11, 24, 0.46)';
         ctx.fill();
-        ctx.strokeStyle = lb.local ? 'rgba(125, 243, 255, 0.75)' : 'rgba(255, 255, 255, 0.12)';
-        ctx.lineWidth = 1.2; ctx.stroke();
-        ctx.fillStyle = lb.local ? '#d9fbff' : '#e8f1ff';
+        if (lb.local) {
+          ctx.strokeStyle = 'rgba(125, 243, 255, 0.72)';
+          ctx.lineWidth = 1.2; ctx.stroke();
+        }
+        ctx.fillStyle = lb.local ? '#dcfbff' : 'rgba(232, 241, 255, 0.92)';
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(name, px + (lb.local ? 11 : 8), topY + pillH / 2 + 0.5);
-        const bw = pillW, bh = 3.5, bx = px, by = topY + pillH + 4;
-        const ratio = clamp((p.energy || 0) / 180, 0, 1);
-        roundRectPath(ctx, bx, by, bw, bh, 2); ctx.fillStyle = 'rgba(2, 8, 18, 0.72)'; ctx.fill();
-        roundRectPath(ctx, bx, by, Math.max(2, bw * ratio), bh, 2);
-        ctx.fillStyle = ratio > 0.55 ? '#6ff0b4' : ratio > 0.28 ? '#ffd166' : '#ff6b81'; ctx.fill();
+        ctx.fillText(name, px + (lb.local ? 11 : 7), topY + pillH / 2 + 0.5);
+        // Energy meter: always for the local player, rivals only when visibly low so the map stays clean.
+        if (lb.local || ratio < 0.5) {
+          const bw = pillW, bh = lb.local ? 3.5 : 2.5, bx = px, by = topY + pillH + (lb.local ? 4 : 3);
+          ctx.globalAlpha = lb.local ? 0.95 : 0.7;
+          roundRectPath(ctx, bx, by, bw, bh, 2); ctx.fillStyle = 'rgba(2, 8, 18, 0.72)'; ctx.fill();
+          roundRectPath(ctx, bx, by, Math.max(2, bw * ratio), bh, 2);
+          ctx.fillStyle = ratio > 0.55 ? '#6ff0b4' : ratio > 0.28 ? '#ffd166' : '#ff6b81'; ctx.fill();
+        }
         ctx.restore();
       }
     }
@@ -1839,17 +2134,17 @@ export class Renderer {
     }
 
     /* --------------------------------------------------- screen-space FX */
-    const selfState = selfP && selfP.alive ? selfP : null;
-    const danger = (!attract && selfState && scene.state === 'playing') ? this._trailDanger(scene, selfState) : 0;
+    const danger = trailDangerNow;
     this.trailDanger = danger;
     if (selfState && !attract) {
       const en = Math.max(0, selfState.energy || 0);
       if (danger > 0.05) {
-        const a = (0.05 + 0.2 * danger) * (0.68 + 0.32 * Math.sin(t * (6 + 7 * danger)));
+        // Calm amber wash when a rival is closing, hotter and faster pulse at true cut range.
+        const a = (0.04 + 0.19 * danger + (critNow ? 0.08 * alertPulse : 0)) * (0.68 + 0.32 * Math.sin(t * (critNow ? 11 : 5 + 5 * danger)));
         const dg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.34, W / 2, H / 2, Math.max(W, H) * 0.72);
         dg.addColorStop(0, 'rgba(255, 170, 60, 0)');
-        dg.addColorStop(0.72, `rgba(255, 150, 50, ${a * 0.4})`);
-        dg.addColorStop(1, `rgba(255, 100, 80, ${a})`);
+        dg.addColorStop(0.72, critNow ? `rgba(255, 96, 84, ${a * 0.45})` : `rgba(255, 150, 50, ${a * 0.4})`);
+        dg.addColorStop(1, critNow ? `rgba(255, 70, 86, ${a})` : `rgba(255, 100, 80, ${a})`);
         ctx.fillStyle = dg; ctx.fillRect(0, 0, W, H);
       }
       if (en < 30 && scene.state === 'playing') {
@@ -1974,14 +2269,19 @@ export class Renderer {
     const players = scene.players || [];
     let sig = '';
     for (let i = 0; i < players.length; i++) sig += (players[i].country || '') + ',';
-    let changed = sig !== this._minimapSig;
+    const version = terr.version != null ? terr.version : (scene.territoryVersion != null ? scene.territoryVersion : null);
+    // Same ownership revision and countries: nothing on the minimap can have changed.
+    if (!force && version != null && version === this._minimapVersion && sig === this._minimapSig) return true;
+    this._minimapVersion = version;
+    let changed = sig !== this._minimapSig || version != null;
     this._minimapSig = sig;
     const n = Math.min(owner.length, prev.length);
-    if (!changed) {
+    if (!changed && version == null) {
       for (let i = 0; i < n; i++) { if (owner[i] !== prev[i]) { changed = true; break; } }
     }
     if (!changed) return true;
-    for (let i = 0; i < n; i++) prev[i] = owner[i];
+    // Shadow copy is only needed by the unversioned fallback diff; skip the 2.5M-cell copy otherwise.
+    if (version == null) for (let i = 0; i < n; i++) prev[i] = owner[i];
     // Palette: index 0 = neutral background, k = flag k's bright accent colour.
     const pal = [[10, 19, 36]];
     for (const p of players) {
@@ -1990,14 +2290,17 @@ export class Renderer {
     }
     const res = this._mmRes, F = this._mmFactor;
     const data = this._minimapImg.data;
+    const stepS = Math.max(1, F >> 1);
     for (let my = 0; my < res; my++) {
+      const yBase = my * F;
       for (let mx = 0; mx < res; mx++) {
         let ow = 0;
-        for (let dy = 0; dy < F && !ow; dy++) {
-          const gy = my * F + dy;
+        // Sparse 2x2 sampling per minimap pixel keeps rebuilds cheap even during huge claims.
+        for (let dy = 0; dy < F && !ow; dy += stepS) {
+          const gy = yBase + dy;
           if (gy >= GN) break;
           const row = gy * GN;
-          for (let dx = 0; dx < F; dx++) {
+          for (let dx = 0; dx < F; dx += stepS) {
             const gx = mx * F + dx;
             if (gx >= GN) break;
             const v = owner[row + gx];

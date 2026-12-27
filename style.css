@@ -1188,3 +1188,46 @@ html[dir="rtl"] .mode-arrow svg { transform: scaleX(-1); }
 
 /* Capital & Territory Update: nine performance boxes in a balanced 3×3 grid */
 .result-stats { grid-template-columns: repeat(3, 1fr); }
+
+/* ---------------------------------------------- Gameplay Overhaul: compact HUD */
+/* Control share, rank and time stay prominent; secondary widgets shrink and quiet down. */
+.hud-right { max-width: 232px; }
+.leaderboard { padding: 7px 7px 6px; border-radius: 16px; }
+.lb-title { padding: 0 3px 4px; font-size: 9px; letter-spacing: 0.11em; }
+.lb-row { min-height: 22px; padding: 3px 4px; gap: 5px; font-size: 11px; grid-template-columns: 15px 23px minmax(0, 1fr) auto; }
+.lb-row img { width: 23px; height: 15px; }
+.minimap-wrap { width: 128px; margin-top: 6px; }
+.twist-pill { font-size: 10.5px; padding: 4px 10px; background: rgba(9, 15, 30, 0.56); }
+.map-bar { width: min(260px, 42vw); height: 8px; }
+.power-chips { top: 102px; gap: 4px; }
+.power-chip { padding: 4px 9px 5px 8px; font-size: 10.5px; gap: 5px; background: rgba(8, 14, 28, 0.72); }
+.power-chip svg { width: 12px; height: 12px; }
+.feed-item { padding: 4px 9px; font-size: 10.5px; background: rgba(8, 14, 28, 0.62); }
+.kill-feed { bottom: 62px; gap: 4px; max-width: min(280px, 64vw); }
+.hud-hint { font-size: 10.5px; padding: 6px 13px; bottom: max(10px, env(safe-area-inset-bottom)); background: rgba(8, 14, 28, 0.56); }
+.hud-notice { font-size: 11.5px; padding: 5px 12px; max-width: min(520px, 86vw); }
+.hud-top { gap: 8px; }
+/* Capital danger is shown on the capital itself; keep the pill out of the play field. */
+.hud-center .hud-notice { margin-top: 1px; }
+.hud .power-chips, .hud .kill-feed { opacity: 0.94; }
+@media (max-width: 700px) {
+  .hud-right { max-width: 164px; }
+  .minimap-wrap { width: 92px; margin-top: 5px; padding: 2px; }
+  .leaderboard { padding: 6px 6px 5px; border-radius: 14px; }
+  .lb-title { font-size: 8px; padding-bottom: 3px; }
+  .lb-row { grid-template-columns: 13px 20px minmax(0, 1fr) auto; min-height: 20px; padding: 2px 3px; gap: 4px; font-size: 10px; }
+  .lb-row img { width: 20px; height: 13px; }
+  .power-chips { top: 92px; }
+  .power-chip { font-size: 9.5px; padding: 3px 8px 4px 7px; }
+  .feed-item { font-size: 9.5px; padding: 4px 7px; }
+  .kill-feed { bottom: 120px; max-width: 58vw; }
+  .hud-hint { font-size: 9.5px; padding: 5px 10px; max-width: 94vw; }
+  .hud-notice { font-size: 10px; padding: 5px 9px; }
+}
+@media (max-height: 560px) and (orientation: landscape) {
+  .lb-title { display: none; }
+  .minimap-wrap { width: 82px; margin-top: 4px; }
+  .leaderboard { padding: 4px 6px; }
+  .hud-hint { display: none; }
+  .feed-item { padding: 3px 7px; font-size: 9.5px; }
+}

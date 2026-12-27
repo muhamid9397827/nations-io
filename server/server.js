@@ -369,13 +369,14 @@ export function createGameServer(options = {}) {
     return out.length > 0;
   }
 
-  /* Trails for rendering: { playerId: [x0,y0,x1,y1,...] } sampled every third point. */
+  /* Trails for rendering: { playerId: [x0,y0,x1,y1,...] } sampled every second point (denser
+ * sampling keeps the smoothed MP trail line faithful to the authoritative collision trail). */
   function encodeTrails(sim) {
     const out = {};
     for (const p of sim.players) {
       if (!p.alive || p.trail.length === 0) continue;
       const flat = [];
-      for (let i = 0; i < p.trail.length; i += 3) flat.push(Math.round(p.trail[i].x), Math.round(p.trail[i].y));
+      for (let i = 0; i < p.trail.length; i += 2) flat.push(Math.round(p.trail[i].x), Math.round(p.trail[i].y));
       const last = p.trail[p.trail.length - 1];
       flat.push(Math.round(last.x), Math.round(last.y));
       out[p.id] = flat;

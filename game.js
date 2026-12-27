@@ -775,7 +775,10 @@ function decorateEvents(events) {
     if (e.type === 'block') e._blockText = t('toastBlocked');
     else if (e.type === 'power') e._powerName = t('power_' + e.power);
     else if (e.type === 'shield') e._shieldText = t('toastShield');
-    else if (e.type === 'claim' && e.stolen > 0) e._stolenText = t('toastStolen', { n: e.stolen });
+    else if (e.type === 'claim') {
+      if (e.stolen > 0) e._stolenText = t('toastStolen', { n: e.stolen });
+      if (e.cells >= 420) e._hugeText = t('toastHugeClaim');
+    }
     else if (e.type === 'rivalry') {
       if (e.action === 'done') e._rivalryDoneText = t('rivalryDoneShort');
       else if (e.action === 'start') e._rivalryStartText = t('rivalryStartShort');
@@ -803,7 +806,15 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
       case 'block': if (mine || byMe) sfx.play('block'); break;
       case 'claim': {
         if (!mine) break;
-        sfx.play('claim', { combo: Math.min(8, 1 + Math.floor(e.cells / 8)) });
+        // Claim pitch/combo scales with area; large claims add a fuller flourish in the synth.
+        sfx.play('claim', {
+          combo: Math.min(8, 1 + Math.floor((e.cells || 0) / 8)),
+          big: (e.cells || 0) >= 160,
+          huge: (e.cells || 0) >= 420,
+        });
+        if ((e.cells || 0) >= 420) {
+          showRoundNotice('hugeclaim', `<span>${esc(t('noticeHugeClaim', { n: e.cells }))}</span>`, 2600, 9000);
+        }
         const tv = e.topVictim;
         if (tv && tv.country) {
           const other = countryName(tv.country, lang);
@@ -1556,7 +1567,7 @@ const mp = {
   inGame: false, ended: false,
   seed: 1, twistId: 'energyRush', time: 0, radius: 900, state: 'lobby',
   players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
-  grid: null, trails: new Map(), mapCells: 0, rivalries: [], capitals: new Map(),
+  grid: null, gridVersion: 0, trails: new Map(), mapCells: 0, rivalries: [], capitals: new Map(),
   snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null, roundRecorded: false,
 };
 
@@ -1899,6 +1910,7 @@ function applyFullSnap(full, now) {
     else if (full.territory.length === grid.length) grid.set(full.territory);
     mp.grid = grid;
   } else mp.grid = null;
+  mp.gridVersion = (mp.gridVersion || 0) + 1;
   mp.trails = decodeTrails(full.trails);
   mp.rivalries = Array.isArray(full.rivalries) ? full.rivalries : [];
   mp.capitals = new Map();
@@ -1960,6 +1972,7 @@ function onMpSnap(msg) {
   if ('event' in msg) mp.event = msg.event || null;
   if (msg.terr && mp.grid) {
     for (let i = 0; i + 1 < msg.terr.length; i += 2) mp.grid[msg.terr[i]] = msg.terr[i + 1];
+    if (msg.terr.length) mp.gridVersion = (mp.gridVersion || 0) + 1;
   }
   if (msg.trails) mp.trails = decodeTrails(msg.trails);
   if (Array.isArray(msg.rivalries)) mp.rivalries = msg.rivalries;
@@ -2015,7 +2028,7 @@ function buildMpScene(now) {
     powerups = mp.powerups.map((pw) => ({ ...pw, ttl: Math.max(0, (pw.ttl || 0) - elapsed) }));
     meteors = mp.meteors.map((m) => (m.hit ? m : { ...m, timer: Math.max(0, (m.timer || 0) - elapsed) }));
   }
-  const territory = mp.grid ? { owner: mp.grid } : null;
+  const territory = mp.grid ? { owner: mp.grid, version: mp.gridVersion || 0 } : null;
   if (mp.capitals && mp.capitals.size) {
     scenePlayers = scenePlayers.map((p) => {
       const c = mp.capitals.get(String(p.id));
@@ -2651,9 +2664,15 @@ function frame(now) {
   } else if (mode === 'mp') {
     updateMp(dt);
   }
-  // Soft, throttled warning tone when a rival actually gets close to our live trail.
-  if ((mode === 'solo' || mode === 'mp') && canControl() && !paused && renderer.trailDanger > 0.55) {
-    if (now - dangerSfxAt > 2400) { dangerSfxAt = now; sfx.play('danger'); }
+  // Soft, throttled warning tone when a rival closes on our live trail; tighter when inside cut range.
+  if ((mode === 'solo' || mode === 'mp') && canControl() && !paused) {
+    const crit = !!renderer.trailCritical;
+    const near = renderer.trailDanger > 0.5;
+    const gap = crit ? 1250 : 2600;
+    if ((crit || near) && now - dangerSfxAt > gap) {
+      dangerSfxAt = now;
+      sfx.play('danger', { critical: crit });
+    }
   }
 }
 
