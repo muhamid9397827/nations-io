@@ -1092,18 +1092,53 @@ const keys = new Set();
 const mouse = { x: 0, y: 0, active: false };
 const joy = { active: false, id: null, x: 0, y: 0 };
 const swipe = { active: false, id: null, x: 0, y: 0, moved: false };
-const aim = { lastX: 0, lastY: 0, has: false, selfX: 0, selfY: 0 };
+const aim = {
+  lastX: 0, lastY: 0, has: false, selfX: 0, selfY: 0,
+  pendingX: 0, pendingY: 0, pendingAt: 0, hasPending: false,
+};
 let dashQueued = false;
 let shieldQueued = false;
 let dangerSfxAt = 0;
 const MOVE_CODES = { KeyW: 1, KeyA: 1, KeyS: 1, KeyD: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
+// Mouse steering feel: a 24px deadzone around the character prevents accidental side turns, and only
+// sharp backward reversals (>~130 degrees) wait a brief 85ms confirmation; normal turns stay instant.
+const MOUSE_DEADZONE = 24;
+const REVERSE_CONFIRM_MS = 85;
+const REVERSE_DOT = Math.cos((130 * Math.PI) / 180);
 
+function clearPendingSteer() {
+  aim.hasPending = false; aim.pendingX = 0; aim.pendingY = 0; aim.pendingAt = 0;
+}
 function resetMoveIntent() {
   aim.lastX = 0; aim.lastY = 0; aim.has = false;
+  clearPendingSteer();
 }
-function setMoveDir(x, y) {
+function applyMoveDir(x, y) {
   const m = Math.hypot(x, y);
-  if (m > 0.001) { aim.lastX = x / m; aim.lastY = y / m; aim.has = true; }
+  if (m > 0.001) {
+    aim.lastX = x / m; aim.lastY = y / m; aim.has = true;
+    clearPendingSteer();
+  }
+}
+// Immediate steering paths (keyboard, joystick, touch swipe).
+function setMoveDir(x, y) { applyMoveDir(x, y); }
+// Mouse steering: normal turns apply immediately; a sharp reversal is remembered and only commits
+// if the pointer keeps pointing backward for the short confirmation window.
+function requestMouseDir(x, y) {
+  const m = Math.hypot(x, y);
+  if (m <= 0.001) return;
+  const nx = x / m, ny = y / m;
+  if (!aim.has || (nx * aim.lastX + ny * aim.lastY) >= REVERSE_DOT) {
+    applyMoveDir(nx, ny);
+    return;
+  }
+  if (!aim.hasPending) { aim.hasPending = true; aim.pendingAt = performance.now(); }
+  aim.pendingX = nx; aim.pendingY = ny;
+}
+function pollPendingSteer(now = performance.now()) {
+  if (!aim.hasPending) return;
+  if (now - aim.pendingAt < REVERSE_CONFIRM_MS) return;
+  applyMoveDir(aim.pendingX, aim.pendingY);
 }
 function isUiTarget(e) {
   const t = e && e.target;
@@ -1120,6 +1155,7 @@ function canControl() {
 function getMoveVector(selfScreen) {
   // Direction-only control: once the player starts moving, the last direction is kept when
   // keys/joystick are released or the mouse stops (constant speed, independent of cursor distance).
+  pollPendingSteer();
   if (joy.active && (Math.abs(joy.x) > 0.12 || Math.abs(joy.y) > 0.12)) {
     setMoveDir(joy.x, joy.y);
     return { x: aim.lastX, y: aim.lastY };
@@ -1151,6 +1187,7 @@ function clearInputs() {
   resetJoystick();
   mouse.active = false;
   swipe.active = false; swipe.id = null; swipe.moved = false;
+  clearPendingSteer();
   dashQueued = false; shieldQueued = false;
 }
 
@@ -2738,8 +2775,10 @@ function bindControls() {
     if ((e.pointerType === 'mouse' || !e.pointerType) && canControl() && !paused && !isUiTarget(e)) {
       mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
       // Direction-only mouse steering: updates while the mouse moves, keeps the last heading when it stops.
+      // Inside the 24px deadzone nothing changes; sharp backward flips use requestMouseDir's short confirm.
       const dx = mouse.x - aim.selfX, dy = mouse.y - aim.selfY;
-      if (Math.hypot(dx, dy) >= 12) setMoveDir(dx, dy);
+      if (Math.hypot(dx, dy) >= MOUSE_DEADZONE) requestMouseDir(dx, dy);
+      else clearPendingSteer();
     }
   }, { passive: true });
   on(R.canvas, 'pointerdown', (e) => {

@@ -56,6 +56,8 @@ export const TUNING = {
   TRAIL_STEP: 8,
   TRAIL_WIDTH: 9,
   CUT_DIST: 17,
+  SELF_TAIL_EXCLUDE: 115, // baseline own-trail stretch nearest the head ignored by self-collision (world units)
+  SELF_TAIL_DASH_BONUS: 22, // extra ignored length while a dash is active (speed scaling applies on top)
   CLAIM_MIN_LEN: 0, // any real trail (even a one-cell bridge across a gap) can close a loop
   CLAIM_ENERGY_PER_CELL: 0.16,
   CLAIM_ENERGY_CAP: 48,
@@ -1181,14 +1183,26 @@ export class Sim {
     return false;
   }
 
-  /* Self-collision check: ignore ONLY the directly adjacent trail portion near the head
-   * (the tip plus a short tail proportional to collision radius and this tick's travel),
-   * then test the full swept movement segment against the older exposed trail. */
-  _trailHitFromMove(trail, headX, headY, ax, ay, bx, by, dist, extra = 4, tailMove = null) {
+  /* Self-collision grace near the head: recent own trail is ignored (SELF_TAIL_EXCLUDE, 115 units
+   * by default) so sharp turns and brief backtracking do not self-cut. Scales gently with speed
+   * (overdrive/dash sweeps cover more ground per tick) and adds a small cushion while dashing. */
+  _selfTailExclude(p, speed = 0, dashing = false) {
+    const base = TUNING.SELF_TAIL_EXCLUDE || 115;
+    const baseSpeed = TUNING.SPEED * (p && p.overdrive > 0 ? 1.16 : 1);
+    const spd = Number.isFinite(speed) && speed > 0 ? speed : baseSpeed;
+    const speedScale = clamp(spd / Math.max(1, TUNING.SPEED), 0.85, 1.35);
+    return base * speedScale + (dashing ? (TUNING.SELF_TAIL_DASH_BONUS || 0) : 0);
+  }
+
+  /* Self-collision check: ignore the most recent stretch of our own trail near the head
+   * (`selfTail` units of trail length; defaults to the collision radius when omitted), then test
+   * the full swept movement segment against the older exposed trail. Enemy trail cuts never use
+   * this grace — they still use the exact CUT_DIST rule. */
+  _trailHitFromMove(trail, headX, headY, ax, ay, bx, by, dist, extra = 4, tailMove = null, selfTail = null) {
     const n = trail ? trail.length : 0;
     if (n < 2) return false;
     const sweptLen = tailMove == null ? hypot(bx - ax, by - ay) : tailMove;
-    const limit = dist + sweptLen + extra;
+    const limit = (selfTail != null ? selfTail : dist) + sweptLen + extra;
     const d2 = dist * dist;
     let path = hypot(headX - trail[n - 1].x, headY - trail[n - 1].y);
     for (let i = n - 1; i >= 1; i--) {
@@ -1238,10 +1252,10 @@ export class Sim {
   }
 
   /* Earliest fraction t in [0,1] at which this player's moving head touches its own older exposed trail. */
-  _selfCutTime(trail, p0, p1) {
+  _selfCutTime(trail, p0, p1, selfTail = TUNING.SELF_TAIL_EXCLUDE) {
     const hitAt = (t) => {
       const x = p0.x + (p1.x - p0.x) * t, y = p0.y + (p1.y - p0.y) * t;
-      return this._trailHitFromMove(trail, x, y, x, y, x, y, TUNING.CUT_DIST, 4, 0);
+      return this._trailHitFromMove(trail, x, y, x, y, x, y, TUNING.CUT_DIST, 4, 0, selfTail);
     };
     if (hitAt(0)) return 0;
     const N = 8;
@@ -1305,7 +1319,9 @@ export class Sim {
         const tl = this._landTime(p0, p1, p.idx);
         if (tl <= 1) events.push({ t: tl, kind: 'claim', p, ord: 0 });
       }
-      const ts = this._selfCutTime(p.trail, p0, p1);
+      const selfTail = this._selfTailExclude(p, hypot(p.vx || 0, p.vy || 0), p.dashTime > 0)
+        + hypot(p1.x - p0.x, p1.y - p0.y);
+      const ts = this._selfCutTime(p.trail, p0, p1, selfTail);
       if (ts <= 1) events.push({ t: ts, kind: 'self', p, ord: 2 });
     }
     for (const e of alive) {
@@ -1877,12 +1893,15 @@ export class Sim {
       const speed = maxSpeed + boost;
       const nx = x + Math.cos(ang) * speed * sub;
       const ny = y + Math.sin(ang) * speed * sub;
-      // Keep the real tail-exclusion length (CUT_DIST + 4): dist + extra = (17 + margin) + (4 - margin) = 21,
-      // while the radial threshold stays 1px above the real 17px rule (18px) without blocking straight motion.
-      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 4 - margin, 0)) {
+      // Match the real self-collision rule: ignore our most recent 115-unit trail stretch (speed and
+      // dash aware) plus this step's travel, keep the radial threshold 1px stricter than the real
+      // 17px rule, and keep the same 1px margin on the tail exclusion (selfTail + step + 4 - margin).
+      const stepLen = hypot(nx - x, ny - y);
+      const selfTail = this._selfTailExclude(b, speed, dashT > 0);
+      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 4 - margin, stepLen, selfTail)) {
         return { dist: traveled, clear: false, landed: false };
       }
-      traveled += hypot(nx - x, ny - y);
+      traveled += stepLen;
       x = nx; y = ny;
       // Returning to owned land closes and clears the trail; nothing after that can self-cut.
       if (this._ownerAt(x, y) === b.idx) return { dist: traveled, clear: true, landed: true };
@@ -1948,7 +1967,8 @@ export class Sim {
     const target = this._nearestOwnCell(b, b.x, b.y, 128);
     if (!target.found) return null;
     const planning = b.bot && Number.isFinite(b.bot.planning) ? b.bot.planning : 0.55;
-    const tailFree = TUNING.CUT_DIST + 2;
+    // Match the real self-cut rule: the most recent trail stretch (speed/dash aware) is not an obstacle.
+    const tailFree = this._selfTailExclude(b, hypot(b.vx || 0, b.vy || 0), b.dashTime > 0) + 4;
     const tr = b.trail, n = tr.length;
     const obs = [];
     let obsMinX = b.x, obsMaxX = b.x, obsMinY = b.y, obsMaxY = b.y;
@@ -2760,10 +2780,12 @@ export class Sim {
       // Touching any previously exposed part of your own trail is lethal (self_cut);
       // only returning to actually owned land closes and claims a loop.
       // Trails active at the start of the step were already resolved chronologically.
-      if ((!resolved || !resolved.has(p)) &&
-        this._trailHitFromMove(p.trail, p.x, p.y, p._prevX, p._prevY, p.x, p.y, TUNING.CUT_DIST)) {
-        this._killBySelfCut(p);
-        continue;
+      if ((!resolved || !resolved.has(p))) {
+        const selfTail = this._selfTailExclude(p, hypot(p.vx || 0, p.vy || 0), p.dashTime > 0);
+        if (this._trailHitFromMove(p.trail, p.x, p.y, p._prevX, p._prevY, p.x, p.y, TUNING.CUT_DIST, 4, null, selfTail)) {
+          this._killBySelfCut(p);
+          continue;
+        }
       }
       if (own) { this._claim(p); continue; }
       p.trailT += dt;
