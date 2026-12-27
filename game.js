@@ -72,7 +72,7 @@ const R = {};
   ['resultWinnerName', 'result-winner-name'], ['resultWinnerCountry', 'result-winner-country'], ['resultOf', 'result-of'],
   ['resultWinnerTag', 'result-winner-tag'],
   ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'], ['resultMedals', 'result-medals'],
-  ['resultTournament', 'result-tournament'], ['resultElim', 'result-elim'],
+  ['resultTournament', 'result-tournament'], ['resultElim', 'result-elim'], ['resultLeader', 'result-leader'],
   ['resultMore', 'result-more'], ['resultMoreGrid', 'result-more-grid'],
   ['resultRecord', 'result-record'], ['resultCompare', 'result-compare'], ['resultMotivation', 'result-motivation'],
   ['shareCard', 'share-card'], ['shareCardFlag', 'share-card-flag'], ['shareCardName', 'share-card-name'],
@@ -762,7 +762,9 @@ function decorateEvents(events) {
     }
     else if (e.type === 'cut') {
       e._cutByText = e.killed ? t('toastKill') : t('toastCut');
-      e._cutText = e.killed ? t('toastKilled') : e.cause === 'energy' ? t('toastEnergyCut') : t('toastCutYou', { n: e.energy });
+      e._cutText = e.killed
+        ? (e.cause === 'self_cut' ? t('toastSelfCut') : t('toastKilled'))
+        : e.cause === 'energy' ? t('toastEnergyCut') : t('toastCutYou', { n: e.energy });
     }
   }
 }
@@ -803,13 +805,19 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
           }
         } else if (mine) {
           sfx.play('hurt');
-          addFeed(esc(e.cause === 'energy' ? t('feedCutEnergy') : t('feedCutYou')), 'bad');
+          if (e.cause === 'self_cut') addFeed(esc(t('feedSelfCut')), 'bad');
+          else addFeed(esc(e.cause === 'energy' ? t('feedCutEnergy') : t('feedCutYou')), 'bad');
         }
         break;
       }
       case 'eliminate': {
         const victimName = String(e.name || '?');
-        if (e.cause === 'zone') {
+        if (e.cause === 'self_cut') {
+          if (mine) { addFeed(esc(t('feedSelfCut')), 'bad'); sfx.play('hurt'); }
+          else addFeed(esc(t('botSelfCut', { name: victimName })), '');
+          break;
+        }
+        if (e.cause === 'zone' || e.cause === 'storm') {
           if (mine) { addFeed(esc(t('stormTookYou')), 'bad'); sfx.play('hurt'); }
           else addFeed(esc(t('stormTook', { name: victimName })), '');
           break;
@@ -1067,9 +1075,10 @@ function onSoloEnded() {
   soloResultRecorded = true;
   const result = {
     mode: 'solo', place, total, reason: sim.endReason || 'time',
+    winnerId: sim.winnerId != null ? String(sim.winnerId) : null,
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : profile.country,
     twistId: sim.twistId, self, roomWins: null, mapCells: sim.mapCells,
-    allPlayers: sim.players.map((p) => ({ idx: p.idx, id: p.id, name: p.name, country: p.country })),
+    allPlayers: sim.players.map((p) => ({ idx: p.idx, id: p.id, name: p.name, country: p.country, place: p.place || 0 })),
   };
   result.recordInfo = recordRoundResult(result);
   result.newBest = result.recordInfo.newBestLand;
@@ -1129,16 +1138,32 @@ let resultCtx = null;
 
 function paintResult(d) {
   const won = d.place === 1;
+  const s = d.self || {};
   const card = R.screenResult.querySelector('.result-card');
   card.classList.toggle('lose', !won);
   R.resultBadge.className = 'result-badge ' + (won ? 'win' : 'lose');
   R.resultEyebrow.textContent = t('roundOver');
   const winnerCountryId = d.winnerCountry || 'sy';
   const winnerCountryName = countryName(winnerCountryId, lang);
+  const eliminated = !won && !!s.eliminatedCause;
+  const hasEliminator = eliminated && !!s.eliminatedBy;
+  const allPlayers = d.allPlayers || [];
+  const elimPlayer = hasEliminator ? allPlayers.find((p) => String(p.id) === String(s.eliminatedBy)) : null;
+  const elimCountryId = hasEliminator ? (s.eliminatedByCountry || (elimPlayer && elimPlayer.country) || 'sy') : null;
+  const elimName = hasEliminator ? (s.eliminatedByName || (elimPlayer && elimPlayer.name) || '?') : '';
+  const elimCountryName = elimCountryId ? countryName(elimCountryId, lang) : '';
+  const selfCountryId = COUNTRY_MAP[s.country] ? s.country : profile.country;
   let titleKey, sub;
   if (won) {
     titleKey = 'victory';
     sub = t('victoryCountry', { country: winnerCountryName });
+  } else if (eliminated) {
+    titleKey = 'eliminated';
+    if (s.eliminatedCause === 'zone' || s.eliminatedCause === 'storm') sub = t('elimByStorm');
+    else if (s.eliminatedCause === 'self_cut') sub = t('elimBySelfCut');
+    else if (hasEliminator && s.eliminatedCause === 'cut') sub = t('elimByCut', { name: elimName, country: elimCountryName });
+    else if (hasEliminator) sub = t('elimByAnnexed', { name: elimName, country: elimCountryName });
+    else sub = t('eliminatedDesc');
   } else if (d.reason === 'time') {
     titleKey = 'timeUp';
     sub = t('winByTime', { name: d.winnerName });
@@ -1146,27 +1171,60 @@ function paintResult(d) {
     titleKey = 'eliminated';
     sub = t('eliminatedDesc');
   }
+  // Main result card: on elimination it features the eliminator (tag "Eliminated you") or the
+  // player's own flag for storm/self_cut. The round leader is shown only as a secondary line.
+  let mainCountryId, mainName, mainTag, mainSub, mainPlace;
+  if (eliminated) {
+    if (hasEliminator) {
+      mainCountryId = elimCountryId; mainName = elimName; mainTag = t('eliminatorTag');
+      mainSub = elimCountryName;
+      mainPlace = elimPlayer && elimPlayer.place ? elimPlayer.place : null;
+    } else {
+      mainCountryId = selfCountryId; mainName = s.name || displayName(); mainTag = t('selfElimTag');
+      mainSub = countryName(selfCountryId, lang);
+      mainPlace = d.place;
+    }
+  } else {
+    mainCountryId = winnerCountryId; mainName = d.winnerName || '—'; mainTag = t('winnerTag');
+    mainSub = `${t('winnerFlagLabel')}: ${winnerCountryName}`;
+    mainPlace = 1;
+  }
   R.resultTitle.textContent = t(titleKey);
   R.resultSub.textContent = sub;
   R.resultPlace.textContent = '#' + d.place;
-  R.resultWinnerFlag.src = flagPath(winnerCountryId);
-  R.resultWinnerFlag.alt = winnerCountryName;
-  R.resultWinnerFlag.title = winnerCountryName;
-  R.resultWinnerFlag.style.borderColor = countryColor(winnerCountryId);
-  card.style.setProperty('--winner', countryColor(winnerCountryId));
-  R.resultWinnerName.textContent = d.winnerName || '—';
-  if (R.resultWinnerTag) R.resultWinnerTag.textContent = t('winnerTag');
-  if (R.resultWinnerCountry) R.resultWinnerCountry.textContent = `${t('winnerFlagLabel')}: ${winnerCountryName}`;
-  R.resultOf.textContent = '#1 • ' + t('ofPlayers', { n: d.total });
+  R.resultWinnerFlag.src = flagPath(mainCountryId);
+  R.resultWinnerFlag.alt = countryName(mainCountryId, lang);
+  R.resultWinnerFlag.title = countryName(mainCountryId, lang);
+  R.resultWinnerFlag.style.borderColor = countryColor(mainCountryId);
+  card.style.setProperty('--winner', countryColor(mainCountryId));
+  R.resultWinnerName.textContent = mainName;
+  if (R.resultWinnerTag) R.resultWinnerTag.textContent = mainTag;
+  if (R.resultWinnerCountry) R.resultWinnerCountry.textContent = mainSub;
+  R.resultOf.textContent = (mainPlace ? '#' + mainPlace : '—') + ' • ' + t('ofPlayers', { n: d.total });
   R.resultTwist.innerHTML = `<span>${esc(t('roundTwist'))}:</span> <b>${esc(t('twist_' + d.twistId))}</b>`;
-  const s = d.self || {};
-  // Clear defeat explanation with the actual opponent (flag + name + country) or storm cause.
+  // Secondary line for early elimination: who actually led the round at the end.
+  if (R.resultLeader) {
+    let leaderHtml = '';
+    if (eliminated && d.winnerName) {
+      const leaderId = d.winnerId != null ? String(d.winnerId) : null;
+      const sameAsMain = hasEliminator && leaderId && String(s.eliminatedBy) === leaderId;
+      const sameAsSelf = !hasEliminator && leaderId && String(s.id) === leaderId;
+      if (!sameAsMain && !sameAsSelf) {
+        leaderHtml = `${flagTag(winnerCountryId)}<span>${esc(t('roundLeaderLabel'))}: <b>${esc(d.winnerName)}</b> · ${esc(winnerCountryName)}</span>`;
+      }
+    }
+    R.resultLeader.innerHTML = leaderHtml;
+    setHidden(R.resultLeader, !leaderHtml);
+  }
+  // Clear defeat explanation with the actual opponent (flag + name + country) or other cause.
   if (R.resultElim) {
     let elimHtml = '';
     if (!won && s.eliminatedCause) {
       const cause = s.eliminatedCause;
-      if (cause === 'zone') {
+      if (cause === 'zone' || cause === 'storm') {
         elimHtml = `${flagTag(s.country || profile.country)}<span>${esc(t('elimByStorm'))}</span>`;
+      } else if (cause === 'self_cut') {
+        elimHtml = `${flagTag(s.country || profile.country)}<span>${esc(t('elimBySelfCut'))}</span>`;
       } else if (s.eliminatedBy) {
         const c = s.eliminatedByCountry || 'sy';
         const who = s.eliminatedByName || '?';
@@ -1906,6 +1964,7 @@ function onMpRoundEnd(msg) {
   mp.roundRecorded = true; // count each completed round once, even if roundEnd is ever re-sent
   const result = {
     mode: 'mp', place: me.place || players.length, total: players.length, reason: msg.reason || 'time',
+    winnerId: msg.winnerId != null ? String(msg.winnerId) : null,
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : 'sy',
     twistId: msg.twistId || mp.twistId, self: me, roomWins: msg.roomWins || [], mapCells: mp.mapCells,
     tournament: msg.tournament || null, allPlayers: players,

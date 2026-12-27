@@ -190,7 +190,7 @@ test('leaving land draws a trail; closing the loop claims the enclosed cells', (
   assert.equal(me.trail.length, 0);
 });
 
-test('cutting a rival trail kills them and wipes their country; a shield blocks cuts', () => {
+test('cutting a rival trail kills them and wipes their country; a shield does not protect trails', () => {
   // --- unshielded trail gets cut: lethal
   let sim = duelSim();
   let me = sim.getPlayer('me');
@@ -231,7 +231,7 @@ test('cutting a rival trail kills them and wipes their country; a shield blocks 
   assert.equal(sim.winnerId, 'other');
   assert.equal(other.place, 1);
 
-  // --- shielded trail cannot be cut (and its owner stays alive)
+  // --- a shielded trail can still be cut (shields no longer protect trails)
   sim = duelSim();
   me = sim.getPlayer('me');
   const o2 = sim.getPlayer('other');
@@ -239,23 +239,29 @@ test('cutting a rival trail kills them and wipes their country; a shield blocks 
   sim.setInput('me', 1, 0, false, true);
   sim.update(STEP);
   assert.ok(me.shield > 0);
-  const shieldEnergy = me.energy;
-  const shieldCells = me.cells;
+  const shieldBlocksBefore = me.shieldBlocks;
   const point = me.trail[Math.min(me.trail.length - 1, 3)];
   o2.x = point.x; o2.y = point.y; o2.vx = 0; o2.vy = 0;
   const ev2 = sim.events.length;
   sim.update(STEP);
   const evs2 = sim.events.slice(ev2);
-  const blocked = evs2.find((e) => e.type === 'block' && e.id === 'me');
-  assert.ok(blocked, 'touching a shielded trail emits a block');
-  assert.equal(blocked.by, 'other');
-  assert.ok(me.trail.length > 0, 'shielded trail survives');
-  assert.equal(me.timesCut, 0);
-  assert.equal(me.alive, true);
-  assert.equal(me.cells, shieldCells);
-  assert.ok(me.shieldBlocks >= 1);
-  assert.ok(me.energy >= shieldEnergy * 0.9, 'no cut penalty while shielded');
-  assert.equal(evs2.some((e) => e.type === 'cut' || e.type === 'eliminate'), false);
+  const cut2 = evs2.find((e) => e.type === 'cut' && e.id === 'me');
+  assert.ok(cut2, 'touching a shielded trail still cuts it');
+  assert.equal(cut2.by, 'other');
+  assert.equal(cut2.cause, 'cut');
+  assert.equal(cut2.killed, true);
+  const elim2 = evs2.find((e) => e.type === 'eliminate' && e.id === 'me');
+  assert.ok(elim2, 'shielded trail owner is eliminated');
+  assert.equal(elim2.by, 'other');
+  assert.equal(elim2.cause, 'cut');
+  assert.equal(me.alive, false, 'shield does not save the trail owner');
+  assert.equal(me.trail.length, 0);
+  assert.equal(me.cells, 0);
+  assert.equal(ownedBy(sim, me.idx), 0);
+  assert.equal(evs2.some((e) => e.type === 'block'), false, 'no shield block for a trail cut');
+  assert.equal(me.shieldBlocks, shieldBlocksBefore, 'shieldBlocks is not credited for trail cuts');
+  assert.equal(o2.cuts, 1);
+  assert.equal(o2.kills, 1);
 });
 
 test('annexing enemy land converts cells and wipes out a flag that loses its last plot', () => {
@@ -505,7 +511,7 @@ test('finish() ranks flags by land and breaks ties with energy', () => {
 
 test('difficulty changes how hard bots compete for land', () => {
   const measure = (difficulty) => {
-    let claimed = 0, cells = 0, stolen = 0, blocks = 0, runs = 3;
+    let claimed = 0, cells = 0, stolen = 0, runs = 3;
     for (let k = 0; k < runs; k++) {
       const sim = new Sim({
         seed: 5000 + k * 101, twistId: 'goldenHour', difficulty, botCount: 12,
@@ -518,21 +524,19 @@ test('difficulty changes how hard bots compete for land', () => {
       claimed += bots.reduce((n, p) => n + p.cellsClaimed, 0);
       cells += bots.reduce((n, p) => n + p.cells, 0);
       stolen += bots.reduce((n, p) => n + p.cellsStolen, 0);
-      blocks += bots.reduce((n, p) => n + p.shieldBlocks, 0);
     }
-    return { claimed: claimed / runs, cells: cells / runs, stolen: stolen / runs, blocks: blocks / runs };
+    return { claimed: claimed / runs, cells: cells / runs, stolen: stolen / runs };
   };
   const easy = measure('easy'), normal = measure('normal'), hard = measure('hard'), insane = measure('insane');
   assert.ok(normal.claimed > easy.claimed, `normal beats easy (${normal.claimed} vs ${easy.claimed})`);
   assert.ok(hard.claimed > normal.claimed, `hard beats normal (${hard.claimed} vs ${normal.claimed})`);
   assert.ok(insane.claimed > hard.claimed, `insane beats hard (${insane.claimed} vs ${hard.claimed})`);
   assert.ok(insane.stolen > easy.stolen * 1.5, 'harder bots annex more enemy land');
-  assert.ok(insane.blocks > easy.blocks, 'harder bots use shields to protect trails');
   assert.ok(DIFFICULTY.easy.reaction > DIFFICULTY.insane.reaction);
   assert.ok(DIFFICULTY.easy.reach < DIFFICULTY.insane.reach);
 });
 
-test('bots claim land, cut trails, shield, dash and pick up power-ups in a full round', () => {
+test('bots claim land, cut trails, dash and pick up power-ups in a full round', () => {
   const sim = new Sim({ seed: 12345, twistId: 'goldenHour', difficulty: 'normal', botCount: 10, humans: [] });
   const counts = {};
   let powerups = 0;
@@ -550,7 +554,6 @@ test('bots claim land, cut trails, shield, dash and pick up power-ups in a full 
   assert.ok(sorted[0].alive && sorted[0].place === 1, 'the winner tops the final ranking');
   assert.ok((counts.claim || 0) > 100, `bots claimed land (${counts.claim})`);
   assert.ok((counts.cut || 0) >= 1, `bots cut trails (${counts.cut})`);
-  assert.ok((counts.shield || 0) > 0, 'bots used shields');
   assert.ok((counts.dash || 0) > 0, 'bots dashed');
   assert.ok((counts.orb || 0) + (counts.gold || 0) > 50, 'bots collected energy orbs');
   assert.ok(Object.keys(counts).includes('power'), 'power-ups were picked up');
@@ -684,35 +687,33 @@ test('every twist applies its own rules to the round', () => {
   assert.ok(sawMeteor);
 });
 
-test('a self-crossing loop closes on its own and turns the drawn shape into land', () => {
+test('a self-crossing loop is lethal (self_cut) and never claims land', () => {
   const sim = duelSim();
   const me = sim.getPlayer('me');
-  const start = me.cells;
-  const hx = me.x, hy = me.y;
+  const other = sim.getPlayer('other');
+  const evStart = sim.events.length;
   // Leave home to the right, dip down, head left, then turn up and cross our own outbound trail.
   drive(sim, 'me', 1, 0, 1.35);
   drive(sim, 'me', 0, 1, 0.5);
   drive(sim, 'me', -1, 0, 0.8);
   assert.ok(me.trail.length > 0, 'still drawing before the self-crossing');
   drive(sim, 'me', 0, -1, 0.55);
-  const evs = sim.drainEvents();
-  const claim = evs.find((e) => e.type === 'claim' && e.id === 'me');
-  assert.ok(claim, 'crossing our own trail closes the loop automatically');
-  assert.equal(claim.self, 1);
-  assert.equal(claim.stolen, 0);
-  assert.ok(claim.cells >= 20, `the drawn circle plus corridor became land (${claim.cells} cells)`);
-  assert.equal(me.cells, start + claim.cells);
-  assert.equal(sim.counts[me.idx], me.cells);
-  assert.equal(ownedBy(sim, me.idx), me.cells);
-  assert.equal(me.trail.length, 0, 'trail is cleared after the automatic claim');
-  assert.equal(me.alive, true);
-  assert.ok(Math.abs(me.y - hy) < 30, 'flag finished on the exit corridor after crossing its trail');
-  // The corridor along the outbound trail is ours, keeping the new circle attached to the old country.
-  assert.equal(sim._ownerAt(hx + 180, hy + 6), me.idx, 'outbound trail cell belongs to the flag');
-  assert.equal(sim._ownerAt(hx + 150, hy + 30), me.idx, 'enclosed circle interior belongs to the flag');
-  // Walking around on the freshly claimed land does not start a new trail.
-  drive(sim, 'me', 0, 0, 0.2);
-  assert.equal(me.trail.length, 0);
+  const evs = sim.events.slice(evStart);
+  const cut = evs.find((e) => e.type === 'cut' && e.id === 'me' && e.cause === 'self_cut');
+  assert.ok(cut, 'crossing our own trail triggers a self_cut');
+  assert.equal(cut.by, null);
+  assert.equal(cut.killed, true);
+  const elim = evs.find((e) => e.type === 'eliminate' && e.id === 'me');
+  assert.ok(elim, 'self_cut eliminates the flag');
+  assert.equal(elim.cause, 'self_cut');
+  assert.equal(elim.by, null);
+  assert.equal(me.alive, false);
+  assert.equal(me.cells, 0);
+  assert.equal(sim.counts[me.idx], 0);
+  assert.equal(ownedBy(sim, me.idx), 0, 'the country is wiped to neutral on self_cut');
+  assert.equal(me.trail.length, 0, 'trail is cleared after self_cut');
+  assert.equal(evs.some((e) => e.type === 'claim' && e.id === 'me'), false, 'self collision never claims territory');
+  assert.equal(other.alive, true);
 });
 
 test('power-ups apply their documented effects', () => {

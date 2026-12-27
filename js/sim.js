@@ -120,6 +120,35 @@ function mulberry32(seed) {
   };
 }
 
+/* Segment geometry used for trail cuts and self-collisions (swept movement aware). */
+function pointSegDist2(px, py, ax, ay, bx, by) {
+  const vx = bx - ax, vy = by - ay;
+  const len2 = vx * vx + vy * vy;
+  let t = len2 > 1e-12 ? ((px - ax) * vx + (py - ay) * vy) / len2 : 0;
+  if (t < 0) t = 0; else if (t > 1) t = 1;
+  const dx = px - (ax + vx * t), dy = py - (ay + vy * t);
+  return dx * dx + dy * dy;
+}
+function orient2(ax, ay, bx, by, cx, cy) {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+function segsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const o1 = orient2(ax, ay, bx, by, cx, cy);
+  const o2 = orient2(ax, ay, bx, by, dx, dy);
+  const o3 = orient2(cx, cy, dx, dy, ax, ay);
+  const o4 = orient2(cx, cy, dx, dy, bx, by);
+  return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+}
+function segSegDist2(ax, ay, bx, by, cx, cy, dx, dy) {
+  if (segsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) return 0;
+  return Math.min(
+    pointSegDist2(ax, ay, cx, cy, dx, dy),
+    pointSegDist2(bx, by, cx, cy, dx, dy),
+    pointSegDist2(cx, cy, ax, ay, bx, by),
+    pointSegDist2(dx, dy, ax, ay, bx, by)
+  );
+}
+
 export class Sim {
   constructor(opts = {}) {
     this.seed = (opts.seed ?? (Math.random() * 0xffffffff)) >>> 0;
@@ -210,6 +239,7 @@ export class Sim {
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
       _exitX: 0, _exitY: 0, _hasExit: false, _landX: 0, _landY: 0, _landKnown: false, _offLand: false,
+      _prevX: 0, _prevY: 0,
       recallT: 0, _cutBlockCd: 0, autoPilot: false, _idleX: 0, _idleY: 0,
       input: { x: 0, y: 0, dash: false, shield: false },
       bot: null,
@@ -458,24 +488,97 @@ export class Sim {
     };
   }
 
-  _distToTrail(x, y, trail) {
+  /* Distance from a point to the polyline (segments, not just vertices). An optional live tip
+   * extends the final recorded point to the player's current head position. */
+  _distToTrail(x, y, trail, tip = null) {
+    const n = trail ? trail.length : 0;
+    if (!n) return 1e9;
     let best = 1e18;
-    for (let i = trail.length - 1; i >= 0; i--) {
-      const dx = trail[i].x - x, dy = trail[i].y - y;
-      const d = dx * dx + dy * dy;
+    if (n === 1) {
+      const dx = trail[0].x - x, dy = trail[0].y - y;
+      best = dx * dx + dy * dy;
+    } else {
+      for (let i = 0; i < n - 1; i++) {
+        const a = trail[i], b = trail[i + 1];
+        const d = pointSegDist2(x, y, a.x, a.y, b.x, b.y);
+        if (d < best) best = d;
+      }
+    }
+    if (tip) {
+      const a = trail[n - 1];
+      const d = pointSegDist2(x, y, a.x, a.y, tip.x, tip.y);
       if (d < best) best = d;
     }
     return Math.sqrt(best);
   }
 
-  _nearestOnTrail(x, y, trail) {
+  _nearestOnTrail(x, y, trail, tip = null) {
+    const n = trail ? trail.length : 0;
+    if (!n) return { x, y, d: 1e9 };
     let best = 1e18, bx = trail[0].x, by = trail[0].y;
-    for (let i = trail.length - 1; i >= 0; i--) {
-      const dx = trail[i].x - x, dy = trail[i].y - y;
+    const consider = (ax, ay, cx, cy) => {
+      const vx = cx - ax, vy = cy - ay;
+      const len2 = vx * vx + vy * vy;
+      let t = len2 > 1e-12 ? ((x - ax) * vx + (y - ay) * vy) / len2 : 0;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      const px = ax + vx * t, py = ay + vy * t;
+      const dx = px - x, dy = py - y;
       const d = dx * dx + dy * dy;
-      if (d < best) { best = d; bx = trail[i].x; by = trail[i].y; }
-    }
+      if (d < best) { best = d; bx = px; by = py; }
+    };
+    if (n === 1) consider(trail[0].x, trail[0].y, trail[0].x, trail[0].y);
+    else for (let i = 0; i < n - 1; i++) consider(trail[i].x, trail[i].y, trail[i + 1].x, trail[i + 1].y);
+    if (tip) consider(trail[n - 1].x, trail[n - 1].y, tip.x, tip.y);
     return { x: bx, y: by, d: Math.sqrt(best) };
+  }
+
+  /* Swept segment (ax,ay)->(bx,by) vs a victim's live trail polyline (including tip to head). */
+  _segmentHitsTrail(ax, ay, bx, by, trail, tip, dist) {
+    const n = trail ? trail.length : 0;
+    if (!n) return false;
+    const d2 = dist * dist;
+    if (n === 1) {
+      if (pointSegDist2(trail[0].x, trail[0].y, ax, ay, bx, by) <= d2) return true;
+      if (tip) return segSegDist2(ax, ay, bx, by, trail[0].x, trail[0].y, tip.x, tip.y) <= d2;
+      return false;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      const a = trail[i], b = trail[i + 1];
+      if (segSegDist2(ax, ay, bx, by, a.x, a.y, b.x, b.y) <= d2) return true;
+    }
+    if (tip) {
+      const a = trail[n - 1];
+      if (segSegDist2(ax, ay, bx, by, a.x, a.y, tip.x, tip.y) <= d2) return true;
+    }
+    return false;
+  }
+
+  /* Self-collision check: ignore ONLY the directly adjacent trail portion near the head
+   * (the tip plus a short tail proportional to collision radius and this tick's travel),
+   * then test the full swept movement segment against the older exposed trail. */
+  _trailHitFromMove(trail, headX, headY, ax, ay, bx, by, dist, extra = 2, tailMove = null) {
+    const n = trail ? trail.length : 0;
+    if (n < 2) return false;
+    const sweptLen = tailMove == null ? hypot(bx - ax, by - ay) : tailMove;
+    const limit = dist + sweptLen + extra;
+    const d2 = dist * dist;
+    let path = hypot(headX - trail[n - 1].x, headY - trail[n - 1].y);
+    for (let i = n - 1; i >= 1; i--) {
+      const A = trail[i - 1], B = trail[i];
+      const segLen = hypot(B.x - A.x, B.y - A.y);
+      const sB = path, sA = path + segLen;
+      if (sA > limit && segLen > 1e-6) {
+        let p1x = A.x, p1y = A.y, p2x = B.x, p2y = B.y;
+        if (sB < limit) {
+          const f = clamp((limit - sB) / segLen, 0, 1);
+          p2x = B.x + (A.x - B.x) * f;
+          p2y = B.y + (A.y - B.y) * f;
+        }
+        if (segSegDist2(ax, ay, bx, by, p1x, p1y, p2x, p2y) <= d2) return true;
+      }
+      path = sA;
+    }
+    return false;
   }
 
   _nearestOwnCell(b, x, y, maxRing = 72) {
@@ -619,21 +722,8 @@ export class Sim {
     if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost + 2) {
       let reason = null;
       if (ai.dodge && this.rng() < ai.shieldSkill * 0.92) reason = 'meteor';
-      if (!reason && b.trail.length > 2) {
-        let near = 1e9;
-        for (const e of this.players) {
-          if (!e.alive || e === b) continue;
-          if (e.x < b.trailMinX - 120 || e.x > b.trailMaxX + 120 || e.y < b.trailMinY - 120 || e.y > b.trailMaxY + 120) continue;
-          const dt = this._distToTrail(e.x, e.y, b.trail);
-          if (dt < near) near = dt;
-        }
-        if (near < 110 + ai.prediction * 30 && this.rng() < ai.shieldSkill) reason = 'trail';
-      }
-      if (!reason && b.trail.length > 0 && !onLand) {
-        const ow = this._ownerAt(b.x, b.y);
-        if (ow > 0 && ow !== b.idx && this.rng() < ai.shieldSkill * 0.55) reason = 'raid';
-      }
-      if (reason && b.energy >= cost + (reason === 'trail' ? 0 : 8)) {
+      // Shields no longer block trail cuts; bots only spend energy on shields for meteor protection.
+      if (reason && b.energy >= cost + 8) {
         ai.wantShield = true; ai.shieldReason = reason;
       }
     }
@@ -643,7 +733,7 @@ export class Sim {
       if (ai.planActive && ai.mode === 'expand') return;
       if (ai.planActive && ai.mode === 'cut') {
         const e = this.players.find((p) => p.id === ai.cutId);
-        if (e && e.alive && e.trail.length >= 2 && !(e.shield > 0 || e.aegis > 0) && ai.cutT < 2.2 && !ai.dodge) return;
+        if (e && e.alive && e.trail.length >= 2 && ai.cutT < 2.2 && !ai.dodge) return;
         ai.planActive = false; ai.mode = 'land'; ai.wps = null;
       }
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
@@ -668,10 +758,10 @@ export class Sim {
         for (const q of this.players) if (q.alive && q !== b) leaderCells = Math.max(leaderCells, q.cells);
         let target = null, bestS = 1e9;
         for (const e of this.players) {
-          if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 60 || e.shield > 0 || e.aegis > 0) continue;
+          if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 60) continue;
           const dd = hypot(e.x - b.x, e.y - b.y);
           if (dd > 420 + ai.aggression * 260) continue;
-          const nt = this._nearestOnTrail(b.x, b.y, e.trail);
+          const nt = this._nearestOnTrail(b.x, b.y, e.trail, e);
           if (nt.d > 440) continue;
           let score = dd * 0.55 + nt.d * 0.5 - Math.min(130, e.trailLen * 0.1) - (e.cells > b.cells * 1.25 ? 30 : 0) - (e.cells < b.cells * 0.6 ? 55 : 0) - (ai.profile === 'hunter' ? 45 : 0);
           if (b._grudgeT > this.time && e.idx === b._grudgeIdx) score -= 90;
@@ -682,7 +772,6 @@ export class Sim {
         if (target) {
           ai.mode = 'cut'; ai.cutId = target.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
           ai.nextHuntT = this.time + (ai.profile === 'hunter' ? 1.7 : 2.2) + this.rng() * 2.2;
-          if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost + 12 && this.rng() < ai.shieldSkill * 0.9) ai.wantShield = true;
           return;
         }
         ai.nextHuntT = this.time + 0.5;
@@ -696,6 +785,23 @@ export class Sim {
         ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0;
       }
     }
+  }
+
+  /* Pick a look-ahead direction that does not cross this bot's own exposed trail. */
+  _botSafeDir(b, dx, dy, trailOn) {
+    if (!trailOn || b.trail.length < 2) return { x: dx, y: dy };
+    const look = b.dashTime > 0 ? 125 : 88;
+    const safe = (ux, uy) => !this._trailHitFromMove(
+      b.trail, b.x, b.y, b.x, b.y, b.x + ux * look, b.y + uy * look, TUNING.CUT_DIST + 4, 2, 0
+    );
+    if (safe(dx, dy)) return { x: dx, y: dy };
+    const base = Math.atan2(dy, dx);
+    const offs = [0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.25, -1.25, 1.65, -1.65, 2.05, -2.05, 2.5, -2.5, Math.PI];
+    for (const o of offs) {
+      const a = base + o, ux = Math.cos(a), uy = Math.sin(a);
+      if (safe(ux, uy)) return { x: ux, y: uy };
+    }
+    return null;
   }
 
   _botControl(b, dt, R) {
@@ -722,21 +828,17 @@ export class Sim {
     ai.emgT -= dt;
     if (ai.emgT <= 0) {
       ai.emgT = 0.1;
-      if (trailOn && b.shield <= 0 && b.aegis <= 0 && !ai.wantShield) {
+      if (trailOn && !ai.wantShield) {
         let danger = false;
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
           if (e.x < b.trailMinX - 115 || e.x > b.trailMaxX + 115 || e.y < b.trailMinY - 115 || e.y > b.trailMaxY + 115) continue;
-          if (this._distToTrail(e.x, e.y, b.trail) < 80 + ai.prediction * 55) { danger = true; break; }
+          if (this._distToTrail(e.x, e.y, b.trail, b) < 80 + ai.prediction * 55) { danger = true; break; }
         }
         if (danger) {
-          const canShield = b.shieldCd <= 0 && b.energy >= cost;
-          if (canShield && this.rng() < ai.shieldSkill) ai.wantShield = true;
-          else if (b.shieldCd > 0.35 || b.energy < cost) {
-            // No shield available in time: abort the loop and sprint home.
-            if (ai.mode !== 'home' && ai.mode !== 'rest') {
-              ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
-            }
+          // No shield can save an exposed trail now: abort the loop and sprint home immediately.
+          if (ai.mode !== 'home' && ai.mode !== 'rest') {
+            ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
           }
         }
       }
@@ -752,11 +854,11 @@ export class Sim {
     else if (ai.mode === 'cut') {
       ai.cutT += dt;
       const e = this.players.find((p) => p.id === ai.cutId);
-      if (!e || !e.alive || e.trail.length < 2 || e.shield > 0 || e.aegis > 0 || ai.cutT > 2.2) {
+      if (!e || !e.alive || e.trail.length < 2 || ai.cutT > 2.2) {
         ai.mode = trailOn ? 'home' : 'land';
         ai.planActive = false;
       } else {
-        const nt = this._nearestOnTrail(b.x, b.y, e.trail);
+        const nt = this._nearestOnTrail(b.x, b.y, e.trail, e);
         // Lead the cut towards where the rival is heading (stronger on harder difficulties).
         gx = nt.x + e.vx * ai.prediction * 0.18; gy = nt.y + e.vy * ai.prediction * 0.18;
         hasGoal = true;
@@ -807,10 +909,17 @@ export class Sim {
     }
     const l = hypot(dx, dy);
     if (hasGoal && l > 0.001) { inp.x = dx / l; inp.y = dy / l; }
+    // Never steer into our own exposed trail: fan out to the nearest safe direction instead.
+    let selfBlocked = false;
+    if (hasGoal && l > 0.001 && trailOn) {
+      const safeDir = this._botSafeDir(b, inp.x, inp.y, trailOn);
+      if (safeDir) { inp.x = safeDir.x; inp.y = safeDir.y; }
+      else { selfBlocked = true; inp.x = 0; inp.y = 0; }
+    }
 
     // Dash: close in on a trail, sprint home, or dodge a meteor.
     ai.dashTryT -= dt;
-    if (b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
+    if (!selfBlocked && b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
       const dcost = this._dashCost();
       let wantDash = false;
       if (ai.mode === 'cut' && dl > 42 && dl < 300 && b.energy >= dcost + 8 && this.rng() < 0.32 + ai.dashSkill * 0.58) wantDash = true;
@@ -923,6 +1032,7 @@ export class Sim {
     // Steering, input abilities and movement.
     for (const p of this.players) {
       if (!p.alive) continue;
+      p._prevX = p.x; p._prevY = p.y; // needed for swept trail/cut collision detection
       if (p.isBot || p.autoPilot) this._botControl(p, dt, R);
       const inp = p.input;
       if (inp.shield) {
@@ -1088,6 +1198,12 @@ export class Sim {
         }
         continue;
       }
+      // Touching any previously exposed part of your own trail is lethal (self_cut);
+      // only returning to actually owned land closes and claims a loop.
+      if (this._trailHitFromMove(p.trail, p.x, p.y, p._prevX, p._prevY, p.x, p.y, TUNING.CUT_DIST)) {
+        this._killBySelfCut(p);
+        continue;
+      }
       if (own) { this._claim(p); continue; }
       p.trailT += dt;
       const drain = TUNING.CELL_DRAIN * dt;
@@ -1102,17 +1218,6 @@ export class Sim {
         p.trailLen += Math.sqrt(d2);
         if (p.x < p.trailMinX) p.trailMinX = p.x; else if (p.x > p.trailMaxX) p.trailMaxX = p.x;
         if (p.y < p.trailMinY) p.trailMinY = p.y; else if (p.y > p.trailMaxY) p.trailMaxY = p.y;
-      }
-      // Self-closing loop: the head touches an older part of its own trail. The drawn circle
-      // (plus the trail leading to it) immediately becomes territory, shaped by the movement.
-      if (p.trail.length >= 30) {
-        const limit = p.trail.length - 12;
-        let hitIdx = -1;
-        for (let i = 0; i <= limit; i++) {
-          const tx = p.x - p.trail[i].x, ty = p.y - p.trail[i].y;
-          if (tx * tx + ty * ty <= 15 * 15) { hitIdx = i; break; }
-        }
-        if (hitIdx >= 0) { this._claim(p, true, hitIdx); continue; }
       }
     }
     // Recover energy while standing on your own land (not while drawing).
@@ -1182,7 +1287,7 @@ export class Sim {
     });
   }
 
-  _claim(p, selfClose = false, closeIdx = -1) {
+  _claim(p) {
     const trail = p.trail;
     if (trail.length < 1) { this._clearTrail(p); return; }
     const o = this.owner, my = p.idx, R = this.radius, Rlim2 = (R - 2) * (R - 2);
@@ -1214,10 +1319,6 @@ export class Sim {
     }
     if (p._hasExit) markSeg(p._exitX, p._exitY, trail[0].x, trail[0].y);
     markSeg(prev.x, prev.y, p.x, p.y);
-    if (selfClose) {
-      if (closeIdx >= 0 && closeIdx < trail.length) markSeg(p.x, p.y, trail[closeIdx].x, trail[closeIdx].y);
-      else mark(p.x, p.y);
-    }
 
     // Walls are ONLY our old land plus the new trail. Rival land is passable, so enclosures
     // can annex neutral and enemy territory alike. Free cells use 4-connectivity, while
@@ -1390,7 +1491,7 @@ export class Sim {
     for (let i = 0; i < ns; i++) { const gi = gained[i]; cx += cellX(gi % N); cy += cellY((gi / N) | 0); }
     this.emit({
       type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns,
-      self: selfClose ? 1 : 0, topVictim, country: p.country, name: p.name,
+      topVictim, country: p.country, name: p.name,
     });
     p._idleX = p.x; p._idleY = p.y;
     this._clearTrail(p);
@@ -1417,6 +1518,7 @@ export class Sim {
     const LIM = HALF - 16;
     p.x = clamp(sx, -LIM, LIM); p.y = clamp(sy, -LIM, LIM);
     p.vx = 0; p.vy = 0; p.recallT = TUNING.RECALL_LOCK;
+    p._prevX = p.x; p._prevY = p.y; // teleport must not count as a swept movement path
     p._idleX = p.x; p._idleY = p.y;
     if (p.isBot && p.bot) {
       // Let a recalled bot regroup defensively before risking another loop (no suicide loops).
@@ -1429,32 +1531,45 @@ export class Sim {
     });
   }
 
+  /* Touching your own exposed older trail is lethal and never claims land. */
+  _killBySelfCut(victim) {
+    if (!victim.alive) return;
+    const x = victim.x, y = victim.y, cells = victim.cells;
+    this._clearTrail(victim);
+    victim.timesCut++;
+    const alive = this.players.filter((p) => p.alive).length;
+    victim.place = Math.max(1, alive);
+    this.emit({
+      type: 'cut', id: victim.id, by: null, x, y, cause: 'self_cut', killed: true, energy: 0,
+      cells, place: alive, country: victim.country, byCountry: '', byName: '',
+    });
+    this._eliminate(victim, null, 'self_cut');
+  }
+
   _checkCuts() {
     const alive = this.players.filter((p) => p.alive);
     for (const e of alive) {
       if (!e.alive) continue;
+      const ax = Number.isFinite(e._prevX) ? e._prevX : e.x;
+      const ay = Number.isFinite(e._prevY) ? e._prevY : e.y;
+      const ex = e.x, ey = e.y;
+      const minX = Math.min(ax, ex) - TUNING.CUT_DIST, maxX = Math.max(ax, ex) + TUNING.CUT_DIST;
+      const minY = Math.min(ay, ey) - TUNING.CUT_DIST, maxY = Math.max(ay, ey) + TUNING.CUT_DIST;
       for (const p of alive) {
         if (p === e || !p.alive || p.trail.length === 0) continue;
-        if (e.x < p.trailMinX - TUNING.CUT_DIST || e.x > p.trailMaxX + TUNING.CUT_DIST) continue;
-        if (e.y < p.trailMinY - TUNING.CUT_DIST || e.y > p.trailMaxY + TUNING.CUT_DIST) continue;
-        const d = this._distToTrail(e.x, e.y, p.trail);
-        if (d > TUNING.CUT_DIST) continue;
-        if (p.shield > 0 || p.aegis > 0) {
-          if (p._cutBlockCd <= 0) {
-            p._cutBlockCd = 0.8;
-            p.shieldBlocks++;
-            this.emit({ type: 'block', id: p.id, by: e.id, x: e.x, y: e.y });
-          }
-          continue;
+        const pminX = Math.min(p.trailMinX, p.x), pmaxX = Math.max(p.trailMaxX, p.x);
+        const pminY = Math.min(p.trailMinY, p.y), pmaxY = Math.max(p.trailMaxY, p.y);
+        if (pmaxX < minX || pminX > maxX || pmaxY < minY || pminY > maxY) continue;
+        // Swept movement segment (including dash jumps) vs the full victim trail polyline.
+        if (this._segmentHitsTrail(ax, ay, ex, ey, p.trail, p, TUNING.CUT_DIST)) {
+          this._killByCut(p, e);
         }
-        // Lethal cut: the trail (and with it the whole country) falls.
-        this._killByCut(p, e);
       }
     }
   }
 
   /* Lethal cut: the victim is eliminated and their whole territory becomes neutral.
-   * The cutter earns the kill and a small energy reward. Shielded trails cannot be cut. */
+   * The cutter earns the kill and a small energy reward. Shields do not protect trails. */
   _killByCut(victim, cutter) {
     if (!victim.alive) return;
     this._clearTrail(victim);
