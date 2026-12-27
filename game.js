@@ -2250,6 +2250,9 @@ function initPrediction(p) {
     dashTime: p.dashTime || 0, dashPredictAt: 0,
     dashDx: p.dashDx || Math.cos(angle), dashDy: p.dashDy || Math.sin(angle),
     overdrive: p.overdrive || 0, alive: true,
+    // Slow baseline of the normal server-vs-prediction offset (mostly network latency), used so
+    // reconciliation corrects real prediction errors instead of dragging us back every snapshot.
+    baseErrX: 0, baseErrY: 0, baseInit: false,
   };
   return mp.pred;
 }
@@ -2271,13 +2274,32 @@ function reconcilePrediction(p, now = performance.now()) {
     if (renderer) renderer.cam.snap = true;
     return;
   }
-  // Soft reconciliation toward the server position without visible rubber-banding.
-  const blend = 0.28;
-  pred.x += errX * blend; pred.y += errY * blend;
+  // A snapshot shows where the server was one network latency ago, so during normal movement
+  // the server position legitimately trails our prediction by a fairly steady offset. Pulling the
+  // prediction toward that stale position every snapshot caused a visible 20 Hz tug/jitter.
+  // Instead, track that baseline offset slowly and correct only the deviation from it.
+  if (!pred.baseInit) {
+    pred.baseErrX = errX; pred.baseErrY = errY; pred.baseInit = true;
+  } else {
+    const adapt = err > 90 ? 0.45 : 0.14;
+    pred.baseErrX += (errX - pred.baseErrX) * adapt;
+    pred.baseErrY += (errY - pred.baseErrY) * adapt;
+  }
+  const resX = errX - pred.baseErrX, resY = errY - pred.baseErrY;
+  const residual = Math.hypot(resX, resY);
+  if (residual > 0.35) {
+    // Correct only the true prediction error, gently, so turns and collisions settle smoothly.
+    const corr = residual > 70 ? 0.45 : 0.2;
+    pred.x += resX * corr; pred.y += resY * corr;
+  }
   pred.overdrive = p.overdrive || 0;
   const sd = p.dashTime || 0;
   if (sd > 0.02) {
-    pred.dashTime = sd; pred.dashPredictAt = 0;
+    // Server-confirmed dash. Keep our already predicted timer instead of resetting it back up to
+    // the lagged server value (which caused a small speed pulse), but clamp excessive extensions.
+    if (pred.dashTime <= 0.02) pred.dashTime = sd;
+    else if (pred.dashTime > sd + 0.18) pred.dashTime = sd;
+    pred.dashPredictAt = 0;
     if (p.dashDx || p.dashDy) { pred.dashDx = p.dashDx; pred.dashDy = p.dashDy; }
   } else if (pred.dashTime > 0) {
     // A locally predicted dash gets a short grace for the server snapshot to confirm it; only an
