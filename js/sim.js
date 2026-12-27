@@ -56,9 +56,9 @@ export const TUNING = {
   START_RADIUS: 9000,
   MIN_RADIUS: 2200,
   EDGE_WARN: 300, // world px before the storm edge where the warning visuals begin
-  SHRINK_START: 118, // the ring stays wide open for the first two thirds of the round…
-  SHRINK_TIME: 186, // …then closes calmly until this moment (round ends at 190 s)
-  END_TIME: 190,
+  SHRINK_START: 480, // the ring stays wide open for the first two thirds of the 12-minute round…
+  SHRINK_TIME: 712, // …then closes calmly until this moment (round ends at 720 s = 12 minutes)
+  END_TIME: 720,
   METEOR_DAMAGE: 14,
   METEOR_CRATER: 0.7,
   ORB_VALUE: 4,
@@ -82,7 +82,7 @@ export const TWISTS = {
   swiftBlades: { dashCost: 9, dashCd: 0.95, color: '#6ee7ff' },
   fortress: { shieldTime: 3.7, shieldCost: 15, color: '#a5b4fc' },
   goldenHour: { goldChance: 0.22, powerEvery: 0.6, color: '#ffd166' },
-  tightArena: { startRadius: 7800, shrinkStart: 106, shrinkTime: 178, color: '#ff8a8a' },
+  tightArena: { startRadius: 7800, shrinkStart: 450, shrinkTime: 700, color: '#ff8a8a' },
   giants: { startEnergy: 90, color: '#f0abfc' },
   meteorSeason: { eventEvery: 0.62, meteorCount: 2, color: '#ff9f43' },
 };
@@ -90,9 +90,9 @@ export const TWIST_KEYS = Object.keys(TWISTS);
 
 export const DIFFICULTY = {
   easy: { reaction: 0.55, aggression: 0.35, shieldSkill: 0.3, prediction: 0.15, dashSkill: 0.4, edgeCare: 0.72, reach: 165, greed: 125, label: 'Easy' },
-  normal: { reaction: 0.32, aggression: 0.58, shieldSkill: 0.58, prediction: 0.4, dashSkill: 0.62, edgeCare: 0.86, reach: 215, greed: 160, label: 'Normal' },
-  hard: { reaction: 0.16, aggression: 0.8, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1.0, reach: 282, greed: 212, label: 'Hard' },
-  insane: { reaction: 0.075, aggression: 0.92, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1.06, reach: 332, greed: 252, label: 'Insane' },
+  normal: { reaction: 0.29, aggression: 0.64, shieldSkill: 0.62, prediction: 0.45, dashSkill: 0.66, edgeCare: 0.88, reach: 225, greed: 168, label: 'Normal' },
+  hard: { reaction: 0.13, aggression: 0.86, shieldSkill: 0.88, prediction: 0.74, dashSkill: 0.86, edgeCare: 1.0, reach: 295, greed: 222, label: 'Hard' },
+  insane: { reaction: 0.055, aggression: 0.96, shieldSkill: 0.98, prediction: 0.94, dashSkill: 0.96, edgeCare: 1.06, reach: 348, greed: 264, label: 'Insane' },
 };
 
 const BOT_PROFILES = ['raider', 'tactician', 'gardener', 'survivor', 'trickster'];
@@ -500,7 +500,12 @@ export class Sim {
     const depthMax = ai.reach * (0.82 + this.rng() * 0.4);
     const widthMax = ai.greed * (0.82 + this.rng() * 0.4);
     const energyScale = clamp(b.energy / 48, 0.6, 1.2);
-    const enemyWeight = ai.profile === 'raider' ? 0.9 : ai.aggression > 0.72 ? 0.65 : 0.35;
+    // Stronger flags are greedier about carving enemy land; weaker ones prefer safe neutral ground.
+    let sumCells = 0, rivals = 0;
+    for (const e of this.players) if (e.alive && e !== b) { sumCells += e.cells; rivals++; }
+    const avgRival = rivals ? sumCells / rivals : b.cells;
+    const strength = clamp(0.65 + (b.cells - avgRival) / 2500, 0.35, 1.55);
+    const enemyWeight = (ai.profile === 'raider' ? 0.95 : ai.aggression > 0.72 ? 0.7 : 0.38) * strength;
     const NPTS = 5;
     const PHIS = [Math.PI / 6, Math.PI / 3, Math.PI / 2, (2 * Math.PI) / 3, (5 * Math.PI) / 6];
     let best = null, bestScore = -1e9;
@@ -628,25 +633,27 @@ export class Sim {
       for (const e of this.players) {
         if (!e.alive || e === b) continue;
         if (Math.abs(e.x - b.x) < 140 && Math.abs(e.y - b.y) < 140 && hypot(e.x - b.x, e.y - b.y) < 140) {
-          ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; ai.home = null; ai.homeT = 0; return;
+          ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return;
         }
       }
+      // Too drained to draw safely: recover energy on home land before planning again.
+      if (b.energy < 26) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
 
       // Hunt a rival's exposed trail? (Touching it is lethal now, so hunters pre-shield when they can.)
-      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.22 + ai.aggression * 0.46) {
+      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.3 + ai.aggression * 0.55) {
         let target = null, bestS = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 60 || e.shield > 0 || e.aegis > 0) continue;
           const dd = hypot(e.x - b.x, e.y - b.y);
-          if (dd > 360 + ai.aggression * 230) continue;
+          if (dd > 420 + ai.aggression * 260) continue;
           const nt = this._nearestOnTrail(b.x, b.y, e.trail);
-          if (nt.d > 380) continue;
-          const score = dd * 0.6 + nt.d * 0.5 - Math.min(110, e.trailLen * 0.1) - (e.cells > b.cells ? 35 : 0) - (ai.profile === 'raider' ? 45 : 0);
+          if (nt.d > 440) continue;
+          const score = dd * 0.55 + nt.d * 0.5 - Math.min(130, e.trailLen * 0.1) - (e.cells > b.cells * 1.25 ? 30 : 0) - (e.cells < b.cells * 0.6 ? 55 : 0) - (ai.profile === 'raider' ? 45 : 0);
           if (score < bestS) { bestS = score; target = e; }
         }
         if (target) {
           ai.mode = 'cut'; ai.cutId = target.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
-          ai.nextHuntT = this.time + 2.6 + this.rng() * 2.6;
+          ai.nextHuntT = this.time + 2.2 + this.rng() * 2.2;
           if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost + 12 && this.rng() < ai.shieldSkill * 0.9) ai.wantShield = true;
           return;
         }
@@ -722,8 +729,8 @@ export class Sim {
         ai.planActive = false;
       } else {
         const nt = this._nearestOnTrail(b.x, b.y, e.trail);
-        // Lead the cut slightly towards where the enemy is heading.
-        gx = nt.x + e.vx * ai.prediction * 0.12; gy = nt.y + e.vy * ai.prediction * 0.12;
+        // Lead the cut towards where the rival is heading (stronger on harder difficulties).
+        gx = nt.x + e.vx * ai.prediction * 0.18; gy = nt.y + e.vy * ai.prediction * 0.18;
         hasGoal = true;
       }
     }
@@ -778,7 +785,7 @@ export class Sim {
     if (b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
       const dcost = this._dashCost();
       let wantDash = false;
-      if (ai.mode === 'cut' && dl > 42 && dl < 260 && b.energy >= dcost + 8 && this.rng() < 0.3 + ai.dashSkill * 0.55) wantDash = true;
+      if (ai.mode === 'cut' && dl > 42 && dl < 300 && b.energy >= dcost + 8 && this.rng() < 0.32 + ai.dashSkill * 0.58) wantDash = true;
       else if (trailOn && ai.mode === 'home' && dl > 150 && b.energy >= dcost + 20 && this.rng() < ai.dashSkill * 0.5) wantDash = true;
       else if (ai.dodge && b.energy >= dcost + 12 && this.rng() < 0.35 + ai.dashSkill * 0.4) wantDash = true;
       if (wantDash) { inp.dash = true; ai.dashTryT = 0.35; }

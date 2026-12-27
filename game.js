@@ -35,7 +35,7 @@ function detectTouch() {
 const R = {};
 [
   ['app', 'app'], ['canvas', 'arena'], ['hud', 'hud'], ['menu', 'menu'],
-  ['hudFlag', 'hud-flag'], ['hudName', 'hud-name'], ['energyBar', 'hud-energy-bar'],
+  ['hudFlag', 'hud-flag'], ['hudName', 'hud-name'], ['hudCountry', 'hud-country'], ['energyBar', 'hud-energy-bar'],
   ['energyFill', 'hud-energy-fill'], ['energyText', 'hud-energy-text'],
   ['hudRank', 'hud-rank'], ['hudKills', 'hud-kills'], ['hudExtra', 'hud-extra'],
   ['hudTime', 'hud-time'], ['hudAlive', 'hud-alive'], ['btnPause', 'btn-pause'],
@@ -63,10 +63,12 @@ const R = {};
   ['screenResult', 'screen-result'], ['resultBadge', 'result-badge'],
   ['resultEyebrow', 'result-eyebrow'], ['resultTitle', 'result-title'], ['resultSub', 'result-sub'],
   ['resultPlace', 'result-place'], ['resultWinnerFlag', 'result-winner-flag'],
-  ['resultWinnerName', 'result-winner-name'], ['resultOf', 'result-of'],
-  ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'],
+  ['resultWinnerName', 'result-winner-name'], ['resultWinnerCountry', 'result-winner-country'], ['resultOf', 'result-of'],
+  ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'], ['resultMedals', 'result-medals'],
   ['resultMpNote', 'result-mp-note'], ['btnAgain', 'btn-again'],
+  ['btnResultShare', 'btn-result-share'],
   ['btnResultMenu', 'btn-result-menu'], ['btnResultLobby', 'btn-result-lobby'],
+  ['btnShare', 'btn-share'],
   ['screenMp', 'screen-mp'], ['mpConnect', 'mp-connect'], ['mpConnecting', 'mp-connecting'],
   ['mpLobby', 'mp-lobby'], ['mpMyFlag', 'mp-my-flag'], ['mpMyName', 'mp-my-name'],
   ['mpMyCountry', 'mp-my-country'], ['btnCreateRoom', 'btn-create-room'],
@@ -140,8 +142,16 @@ function toast(msg, ms = 2300) {
 function displayName() { return sanitizeName(profile.name) || t('guest'); }
 
 /* ------------------------------------------------------------------ menu UI */
+function updateCountryTheme() {
+  try {
+    document.documentElement.style.setProperty('--country', countryColor(profile.country));
+  } catch (e) { /* ignore */ }
+  if (R.hudCountry) R.hudCountry.style.borderColor = countryColor(profile.country);
+}
+
 function renderCountryGrid() {
   if (!R.countryGrid) return;
+  updateCountryTheme();
   const q = String(R.countrySearch.value || '').trim().toLowerCase();
   let html = '';
   let count = 0;
@@ -410,6 +420,11 @@ function paintHud(s) {
   }
   const selfName = String(self.name || '');
   if (hudCache.selfName !== selfName) { hudCache.selfName = selfName; R.hudName.textContent = selfName; }
+  const selfCountryLabel = countryName(self.country, lang);
+  if (hudCache.selfCountryLabel !== selfCountryLabel) {
+    hudCache.selfCountryLabel = selfCountryLabel;
+    if (R.hudCountry) R.hudCountry.textContent = selfCountryLabel;
+  }
 
   const ranked = s.ranked;
   let rank = 0;
@@ -763,10 +778,12 @@ function paintResult(d) {
   card.classList.toggle('lose', !won);
   R.resultBadge.className = 'result-badge ' + (won ? 'win' : 'lose');
   R.resultEyebrow.textContent = t('roundOver');
+  const winnerCountryId = d.winnerCountry || 'sy';
+  const winnerCountryName = countryName(winnerCountryId, lang);
   let titleKey, sub;
   if (won) {
     titleKey = 'victory';
-    sub = d.reason === 'time' ? t('winByTime', { name: d.winnerName }) : t('victoryDesc');
+    sub = t('victoryCountry', { country: winnerCountryName });
   } else if (d.reason === 'time') {
     titleKey = 'timeUp';
     sub = t('winByTime', { name: d.winnerName });
@@ -777,8 +794,11 @@ function paintResult(d) {
   R.resultTitle.textContent = t(titleKey);
   R.resultSub.textContent = sub;
   R.resultPlace.textContent = '#' + d.place;
-  R.resultWinnerFlag.src = flagPath(d.winnerCountry || 'sy');
+  R.resultWinnerFlag.src = flagPath(winnerCountryId);
+  R.resultWinnerFlag.alt = winnerCountryName;
+  R.resultWinnerFlag.title = winnerCountryName;
   R.resultWinnerName.textContent = d.winnerName || '—';
+  if (R.resultWinnerCountry) R.resultWinnerCountry.textContent = `${t('winnerFlagLabel')}: ${winnerCountryName}`;
   R.resultOf.textContent = '#1 • ' + t('ofPlayers', { n: d.total });
   R.resultTwist.innerHTML = `<span>${esc(t('roundTwist'))}:</span> <b>${esc(t('twist_' + d.twistId))}</b>`;
   const s = d.self || {};
@@ -793,6 +813,22 @@ function paintResult(d) {
   R.resultStats.innerHTML = boxes.map((b) =>
     `<div class="stat-box${b.cls ? ' ' + b.cls : ''}"><span>${esc(String(b.value))}</span><small>${esc(b.label)}</small></div>`
   ).join('');
+  // Simple performance medals
+  if (R.resultMedals) {
+    const medals = [];
+    if (won) medals.push({ key: 'medal_champion', icon: 'M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 1.66-3.13 3-7 3s-7-1.34-7-3v-1h14v1z' });
+    if ((s.cellsClaimed || 0) >= 400) medals.push({ key: 'medal_expander', icon: 'M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z' });
+    if ((s.cellsStolen || 0) >= 150) medals.push({ key: 'medal_annexer', icon: 'M6.9 3.3l3.2 3.2-2.7 2.7-3.2-3.2A9 9 0 003 9.6l2.9 2.9-1.9 1.9c-.8-.72-1.45-1.58-1.9-2.55v4.36l.95.95 2.05-2.05 1.9 1.9-2.05 2.05.95.95h4.36c-.97-.45-1.83-1.1-2.55-1.9l1.9-1.9 2.9 2.9c1.2-.1 2.35-.34 3.45-.7l-3.2-3.2 2.7-2.7 3.2 3.2c.36-1.1.6-2.25.7-3.45l-2.9-2.9 1.9-1.9c.8.72 1.45 1.58 1.9 2.55V5.24l-.95-.95-2.05 2.05-1.9-1.9 2.05-2.05-.95-.95h-4.36z' });
+    if ((s.cuts || 0) >= 2) medals.push({ key: 'medal_cutter', icon: 'M13 2L4 14h6l-1 8 9-12h-6z' });
+    if ((s.shieldBlocks || 0) >= 5) medals.push({ key: 'medal_wall', icon: 'M12 2L4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3z' });
+    if ((s.aliveTime || 0) >= 600) medals.push({ key: 'medal_survivor', icon: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 11h5v-2h-4V6h-2v7h1z' });
+    const shown = medals.slice(0, 4);
+    R.resultMedals.innerHTML = shown.map((m) =>
+      `<span class="medal-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${m.icon}"/></svg>${esc(t(m.key))}</span>`
+    ).join('');
+    R.resultMedals.title = t('medalsTitle');
+    setHidden(R.resultMedals, shown.length === 0);
+  }
   const isMp = d.mode === 'mp';
   setHidden(R.btnAgain, isMp);
   setHidden(R.btnResultLobby, !isMp);
@@ -1413,6 +1449,23 @@ async function copyText(text, okMsg) {
   if (ok) sfx.play('ui');
 }
 
+async function shareGame() {
+  let url;
+  try { const u = new URL(location.href); u.search = ''; u.hash = ''; url = u.toString(); } catch (e) { url = location.href; }
+  const text = t('shareGameText');
+  sfx.play('ui');
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: 'NATIONS.IO', text, url });
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      /* fall through to clipboard copy */
+    }
+  }
+  await copyText(url, t('linkCopied'));
+}
+
 /* ----------------------------------------------------------- UI bindings */
 function on(node, event, fn, opts) { if (node) node.addEventListener(event, fn, opts); }
 function closeHowto() { setHidden(R.modalHowto, true); sfx.play('back'); }
@@ -1475,6 +1528,8 @@ function bindUi() {
   });
   on(R.btnSolo, 'click', () => { if (sfx) sfx.unlock(); startSolo(); });
   on(R.btnFriends, 'click', () => { sfx.play('ui'); openMpModal(); });
+  on(R.btnShare, 'click', shareGame);
+  on(R.btnResultShare, 'click', shareGame);
 
   /* pause overlay */
   on(R.btnPause, 'click', (e) => { e.stopPropagation(); togglePause(); });

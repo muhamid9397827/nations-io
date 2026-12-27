@@ -11,8 +11,10 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 
 const GN = GRID.N, GCELL = GRID.CELL, GHALF = GRID.HALF, GSIZE = GRID.SIZE;
-/* One flag tile spans 6×4 land cells, so flag motifs line up with the grid. */
-const TILE_W = GCELL * 12, TILE_H = GCELL * 8; // same 144×96 px flag motif on the fine 12 px grid
+/* One pattern tile = a 336×216 px patch of country-coloured cloth holding a single 144×96 px flag emblem.
+ * Big tiles keep flags readable without machine-gunning the map with repeating flags. */
+const TILE_W = GCELL * 28, TILE_H = GCELL * 18;
+const EMBLEM_W = GCELL * 12, EMBLEM_H = GCELL * 8;
 
 export const THEMES = [
   {
@@ -340,9 +342,38 @@ export class Renderer {
     tile = document.createElement('canvas');
     tile.width = TILE_W; tile.height = TILE_H;
     const c = tile.getContext('2d');
+    const rgb = countryRgb(country);
+    const shade = (m, a = 1) => `rgba(${Math.min(255, Math.round(rgb[0] * m))}, ${Math.min(255, Math.round(rgb[1] * m))}, ${Math.min(255, Math.round(rgb[2] * m))}, ${a})`;
+    // 1) rich national-colour base with a diagonal sheen
+    const g = c.createLinearGradient(0, 0, TILE_W, TILE_H);
+    g.addColorStop(0, shade(0.5)); g.addColorStop(0.5, shade(0.74)); g.addColorStop(1, shade(0.44));
+    c.fillStyle = g; c.fillRect(0, 0, TILE_W, TILE_H);
+    // 2) subtle woven diagonal bands
+    c.save(); c.globalAlpha = 0.07; c.strokeStyle = '#ffffff'; c.lineWidth = 10;
+    for (let x = -TILE_H; x < TILE_W + TILE_H; x += 36) { c.beginPath(); c.moveTo(x, TILE_H); c.lineTo(x + TILE_H, 0); c.stroke(); }
+    c.restore();
+    // 3) soft vignette so the land reads as gently textured cloth, not flat colour
+    const vg = c.createRadialGradient(TILE_W / 2, TILE_H / 2, 10, TILE_W / 2, TILE_H / 2, TILE_W * 0.62);
+    vg.addColorStop(0, shade(1.15, 0.2)); vg.addColorStop(0.62, shade(0.9, 0)); vg.addColorStop(1, shade(0.3, 0.3));
+    c.fillStyle = vg; c.fillRect(0, 0, TILE_W, TILE_H);
+    // 4) one crisp flag emblem per tile
     const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
+    const ex = (TILE_W - EMBLEM_W) / 2, ey = (TILE_H - EMBLEM_H) / 2, er = 10;
+    c.save();
+    c.shadowColor = 'rgba(0, 0, 0, 0.45)'; c.shadowBlur = 12; c.shadowOffsetY = 4;
+    roundRectPath(c, ex, ey, EMBLEM_W, EMBLEM_H, er);
+    c.fillStyle = 'rgba(6, 12, 24, 0.55)'; c.fill();
+    c.restore();
+    c.save();
+    roundRectPath(c, ex, ey, EMBLEM_W, EMBLEM_H, er); c.clip();
     c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
-    c.drawImage(img, 0, 0, TILE_W, TILE_H);
+    c.drawImage(img, ex, ey, EMBLEM_W, EMBLEM_H);
+    const gl = c.createLinearGradient(0, ey, 0, ey + EMBLEM_H);
+    gl.addColorStop(0, 'rgba(255,255,255,0.18)'); gl.addColorStop(0.45, 'rgba(255,255,255,0)'); gl.addColorStop(1, 'rgba(0,0,0,0.18)');
+    c.fillStyle = gl; c.fillRect(ex, ey, EMBLEM_W, EMBLEM_H);
+    c.restore();
+    roundRectPath(c, ex, ey, EMBLEM_W, EMBLEM_H, er);
+    c.strokeStyle = 'rgba(255, 255, 255, 0.82)'; c.lineWidth = 3; c.stroke();
     this._tiles.set(country, tile);
     return tile;
   }
@@ -444,13 +475,20 @@ export class Renderer {
       ctx.lineWidth = 2.2;
       ctx.stroke(buckets.line);
     }
-    // own land: glowing double outline so "my borders" pop
-    ctx.strokeStyle = 'rgba(125, 243, 255, 0.35)';
-    ctx.lineWidth = 7.5;
+    // own land: pulsing cyan glow + white core + marching dashes so your country is unmistakable
+    const time = scene.time || 0;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 3.2);
+    ctx.strokeStyle = `rgba(125, 243, 255, ${0.32 + 0.22 * pulse})`;
+    ctx.lineWidth = 7.5 + 2.5 * pulse;
     for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
     ctx.strokeStyle = '#e9fdff';
-    ctx.lineWidth = 2.8;
+    ctx.lineWidth = 3;
     for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
+    ctx.setLineDash([12, 16]); ctx.lineDashOffset = -time * 42;
+    ctx.strokeStyle = 'rgba(125, 243, 255, 0.95)';
+    ctx.lineWidth = 2.2;
+    for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
+    ctx.setLineDash([]);
     ctx.restore();
   }
 
@@ -786,16 +824,38 @@ export class Renderer {
     }
 
     /* -------------------------------------------------------- flag heads */
+    // Heads: rivals first, the local player's flag always drawn last (on top) and clearly larger.
     const labels = [];
-    for (const p of alive) {
+    const headOrder = attract ? alive : alive.slice().sort((a, b) => {
+      const sa = String(a.id) === String(scene.selfId) ? 1 : 0;
+      const sb = String(b.id) === String(scene.selfId) ? 1 : 0;
+      return sa - sb;
+    });
+    for (const p of headOrder) {
       const X = w2sX(p.x), Y = w2sY(p.y);
-      const w = 58 * z, h = Math.max(16, 38 * z);
+      const local = !attract && String(p.id) === String(scene.selfId);
+      const selfScale = local ? 1.18 : 1;
+      const w = 58 * z * selfScale, h = Math.max(16, 38 * z * selfScale);
       if (X < -w * 2 || X > W + w * 2 || Y < -h * 2 || Y > H + h * 2) continue;
       const img = FLAG_IMAGES[p.country] || FLAG_IMAGES.sy;
-      const local = !attract && String(p.id) === String(scene.selfId);
       const col = countryColor(p.country);
       const wob = Math.sin(t * 2.4 + (p.x + p.y) * 0.012) * 0.03;
       const tilt = clamp((p.vx || 0) / 380, -1, 1) * 0.055 + wob;
+      // Local player beacon: pulsing halo + rotating dashed ring under the flag.
+      if (local) {
+        const br = (31 + 3.5 * Math.sin(t * 4.2)) * z;
+        ctx.save();
+        const halo = ctx.createRadialGradient(X, Y, br * 0.35, X, Y, br * 1.55);
+        halo.addColorStop(0, 'rgba(160, 247, 255, 0.22)'); halo.addColorStop(0.6, 'rgba(160, 247, 255, 0.1)'); halo.addColorStop(1, 'rgba(160, 247, 255, 0)');
+        ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(X, Y, br * 1.55, 0, TAU); ctx.fill();
+        ctx.strokeStyle = 'rgba(205, 251, 255, 0.95)'; ctx.lineWidth = Math.max(2, 2.6 * z);
+        ctx.beginPath(); ctx.arc(X, Y, br, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = 'rgba(125, 243, 255, 0.8)'; ctx.lineWidth = Math.max(1.4, 2 * z);
+        ctx.setLineDash([7 * z, 8 * z]); ctx.lineDashOffset = -t * 34 * z;
+        ctx.beginPath(); ctx.arc(X, Y, br + 7 * z, 0, TAU); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
       // soft ground shadow
       ctx.save();
       ctx.globalAlpha = 0.35; ctx.fillStyle = '#000';

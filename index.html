@@ -23,6 +23,7 @@
           <div class="pc-name-row">
             <strong id="hud-name">—</strong>
             <span id="hud-you" class="you-tag" data-i18n="you">أنت</span>
+            <span id="hud-country" class="country-chip">سوريا</span>
           </div>
           <div class="energy-bar" id="hud-energy-bar">
             <div id="hud-energy-fill" class="energy-fill"></div>
@@ -176,6 +177,11 @@
             <span class="mode-arrow"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L13.2 12 8.6 7.4 10 6l6 6-6 6z"/></svg></span>
           </button>
 
+          <button id="btn-share" class="share-link-btn" type="button" data-i18n-title="shareGame">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 100-6 3 3 0 00-3 3c0 .24.04.47.09.7L8.04 9.81A2.99 2.99 0 006 9a3 3 0 100 6c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 103.92-2.92z"/></svg>
+            <span data-i18n="shareGame">شارك اللعبة</span>
+          </button>
+
           <div class="record-strip glass">
             <div class="record-item"><span class="record-num" id="rec-wins">0</span><span class="record-label" data-i18n="wins">انتصارات</span></div>
             <div class="record-item"><span class="record-num" id="rec-best">—</span><span class="record-label" data-i18n="bestPlace">أفضل مركز</span></div>
@@ -259,17 +265,20 @@
           <img id="result-winner-flag" src="flags/sy.svg" alt="">
           <div>
             <strong id="result-winner-name">—</strong>
+            <small id="result-winner-country" class="winner-country"></small>
             <small id="result-of">من 12</small>
           </div>
         </div>
         <div class="result-twist" id="result-twist"></div>
       </div>
       <div class="result-stats" id="result-stats"></div>
+      <div id="result-medals" class="result-medals hidden"></div>
       <div id="result-mp-note" class="result-mp-note hidden"></div>
       <div class="result-actions">
         <button id="btn-again" class="btn btn-primary" data-i18n="playAgain">العب مجددًا</button>
         <button id="btn-result-menu" class="btn btn-ghost" data-i18n="mainMenu">القائمة الرئيسية</button>
         <button id="btn-result-lobby" class="btn btn-ghost hidden" data-i18n="rematch">العودة للغرفة</button>
+        <button id="btn-result-share" class="btn btn-ghost" type="button" data-i18n="shareGame">شارك اللعبة</button>
       </div>
     </div>
   </div>
