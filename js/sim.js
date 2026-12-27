@@ -44,7 +44,7 @@ export const TUNING = {
   TRAIL_STEP: 8,
   TRAIL_WIDTH: 9,
   CUT_DIST: 17,
-  CLAIM_MIN_LEN: 46,
+  CLAIM_MIN_LEN: 0, // any real trail (even a one-cell bridge across a gap) can close a loop
   CLAIM_ENERGY_PER_CELL: 0.16,
   CLAIM_ENERGY_CAP: 48,
   CELL_DRAIN: 2.2,
@@ -165,6 +165,7 @@ export class Sim {
     // Claim stamps (16-bit, wrap-reset) and an on-demand BFS queue — no per-claim clearing of huge arrays.
     this._seenStamp = new Uint16Array(NN);
     this._trailStamp = new Uint16Array(NN);
+    this._edgeSeen = new Uint8Array(NN);
     this._stamp = 0;
     this._queue = null;
     this._erodeT = 0;
@@ -204,6 +205,7 @@ export class Sim {
       orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
+      _exitX: 0, _exitY: 0, _hasExit: false, _landX: 0, _landY: 0, _landKnown: false, _offLand: false,
       recallT: 0, _cutBlockCd: 0, autoPilot: false, _idleX: 0, _idleY: 0,
       input: { x: 0, y: 0, dash: false, shield: false },
       bot: null,
@@ -272,6 +274,7 @@ export class Sim {
       p.angle = Math.atan2(-p.y, -p.x) || 0;
       p.cells = count; p.maxCells = count;
       p._idleX = p.x; p._idleY = p.y;
+      p._landX = p.x; p._landY = p.y; p._landKnown = true;
       placed.push({ x: p.x, y: p.y });
     };
     const squareFits = (gx0, gy0) => {
@@ -988,20 +991,52 @@ export class Sim {
 
   _clearTrail(p) {
     p.trail.length = 0; p.trailLen = 0; p.trailT = 0;
+    p._hasExit = false; p._landKnown = false;
   }
 
   _updateTrails(dt, R) {
     for (const p of this.players) {
       if (!p.alive) continue;
       const own = this._ownerAt(p.x, p.y) === p.idx;
+      if (!own) p._offLand = true;
+      if (own) {
+        const prevLandX = p._landX, prevLandY = p._landY, prevLandKnown = p._landKnown, wasOff = p._offLand;
+        p._landX = p.x; p._landY = p.y; p._landKnown = true; p._offLand = false;
+        if (p.trail.length === 0) {
+          // A dash can jump straight across a tiny gap between two parts of our land before a
+          // regular trail point is recorded. Detect that crossing and bridge it so the gap seals.
+          const jump = hypot(p.x - prevLandX, p.y - prevLandY);
+          let crossedGap = wasOff;
+          if (!crossedGap && prevLandKnown && p.recallT <= 0 && jump >= CELL * 0.75) {
+            const n = Math.max(1, Math.ceil(jump / (CELL * 0.5)));
+            for (let s = 1; s < n; s++) {
+              const gx = Math.floor((prevLandX + (p.x - prevLandX) * s / n + HALF) / CELL);
+              const gy = Math.floor((prevLandY + (p.y - prevLandY) * s / n + HALF) / CELL);
+              if (gx >= 0 && gy >= 0 && gx < N && gy < N && this.owner[gy * N + gx] !== p.idx) { crossedGap = true; break; }
+            }
+          }
+          if (crossedGap && prevLandKnown && p.recallT <= 0 && jump >= CELL * 0.75) {
+            p.trail.push({ x: p.x, y: p.y });
+            p.trailLen = 0; p.trailT = 0;
+            p.trailMinX = p.trailMaxX = p.x; p.trailMinY = p.trailMaxY = p.y;
+            p._hasExit = true; p._exitX = prevLandX; p._exitY = prevLandY;
+            this._claim(p);
+            continue;
+          }
+          p._idleX = p.x; p._idleY = p.y; continue;
+        }
+      }
       if (p.trail.length === 0) {
-        if (own) { p._idleX = p.x; p._idleY = p.y; continue; }
         // Only start drawing once the flag actually steps away from where it stood,
         // so waiting near your border after a recall never drains energy in place.
         if (p.recallT <= 0 && p.energy > 0.5 && hypot(p.x - p._idleX, p.y - p._idleY) >= 7) {
           p.trail.push({ x: p.x, y: p.y });
           p.trailLen = 0; p.trailT = 0;
           p.trailMinX = p.trailMaxX = p.x; p.trailMinY = p.trailMaxY = p.y;
+          // Remember the point we actually stepped off our land so the rasterised trail can be
+          // bridged to it (even after a dash), sealing the loop with no corner/timing gap.
+          p._hasExit = p._landKnown;
+          if (p._hasExit) { p._exitX = p._landX; p._exitY = p._landY; }
         }
         continue;
       }
@@ -1024,12 +1059,12 @@ export class Sim {
       // (plus the trail leading to it) immediately becomes territory, shaped by the movement.
       if (p.trail.length >= 30) {
         const limit = p.trail.length - 12;
-        let hit = false;
+        let hitIdx = -1;
         for (let i = 0; i <= limit; i++) {
           const tx = p.x - p.trail[i].x, ty = p.y - p.trail[i].y;
-          if (tx * tx + ty * ty <= 15 * 15) { hit = true; break; }
+          if (tx * tx + ty * ty <= 15 * 15) { hitIdx = i; break; }
         }
-        if (hit) { this._claim(p, true); continue; }
+        if (hitIdx >= 0) { this._claim(p, true, hitIdx); continue; }
       }
     }
     // Recover energy while standing on your own land (not while drawing).
@@ -1042,24 +1077,16 @@ export class Sim {
     }
   }
 
-  _claim(p, selfClose = false) {
+  _claim(p, selfClose = false, closeIdx = -1) {
     const trail = p.trail;
-    if (p.trailLen < TUNING.CLAIM_MIN_LEN || trail.length < 2) { this._clearTrail(p); return; }
-    const o = this.owner, my = p.idx, R = this.radius, R2 = R * R, Rlim2 = (R - 2) * (R - 2);
+    if (trail.length < 1) { this._clearTrail(p); return; }
+    const o = this.owner, my = p.idx, R = this.radius, Rlim2 = (R - 2) * (R - 2);
     let stamp = ++this._stamp;
     if (stamp > 65534) { this._seenStamp.fill(0); this._trailStamp.fill(0); this._stamp = 1; stamp = 1; }
-    const seen = this._seenStamp, tmark = this._trailStamp;
-    // Only the loop's bounding box (plus a small margin) needs to be flooded — O(loop), not O(map).
-    const pad = 6;
-    const gx0 = clamp(Math.floor((p.trailMinX + HALF) / CELL) - pad, 0, N - 1);
-    const gx1 = clamp(Math.floor((p.trailMaxX + HALF) / CELL) + pad, 0, N - 1);
-    const gy0 = clamp(Math.floor((p.trailMinY + HALF) / CELL) - pad, 0, N - 1);
-    const gy1 = clamp(Math.floor((p.trailMaxY + HALF) / CELL) + pad, 0, N - 1);
-    const bw = gx1 - gx0 + 1, bh = gy1 - gy0 + 1;
-    const need = bw * bh;
-    if (!this._queue || this._queue.length < need) this._queue = new Int32Array(Math.max(need, 8192));
-    const q = this._queue;
-    // Rasterise our trail onto the fine grid.
+    const seen = this._seenStamp, tmark = this._trailStamp, edgeSeen = this._edgeSeen;
+
+    // Rasterise our trail onto the fine grid, bridging the ends to the land we stepped from and
+    // the head (or the touched trail point on a self-close) so no dash/corner gap can leak.
     const trailCells = [];
     const mark = (x, y) => {
       const gx = Math.floor((x + HALF) / CELL), gy = Math.floor((y + HALF) / CELL);
@@ -1067,77 +1094,155 @@ export class Sim {
       const i = gy * N + gx;
       if (tmark[i] !== stamp) { tmark[i] = stamp; trailCells.push(i); }
     };
+    const markSeg = (x1, y1, x2, y2) => {
+      mark(x1, y1);
+      const dx = x2 - x1, dy = y2 - y1;
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (CELL * 0.4)));
+      for (let s = 1; s <= steps; s++) mark(x1 + dx * s / steps, y1 + dy * s / steps);
+    };
     let prev = trail[0];
     mark(prev.x, prev.y);
     for (let i = 1; i < trail.length; i++) {
       const cur = trail[i];
-      const dx = cur.x - prev.x, dy = cur.y - prev.y;
-      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (CELL * 0.4)));
-      for (let s = 1; s <= steps; s++) mark(prev.x + dx * s / steps, prev.y + dy * s / steps);
+      markSeg(prev.x, prev.y, cur.x, cur.y);
       prev = cur;
     }
-    // Flood the "outside" from the bounding-box border and from beyond the storm ring.
-    let head = 0, tail = 0;
-    const push = (i) => { if (seen[i] !== stamp && o[i] !== my && tmark[i] !== stamp) { seen[i] = stamp; q[tail++] = i; } };
-    for (let gy = gy0; gy <= gy1; gy++) {
-      const row = gy * N;
-      const y = cellY(gy);
-      const onBorderRow = gy === gy0 || gy === gy1;
-      for (let gx = gx0; gx <= gx1; gx++) {
-        const i = row + gx;
-        if (onBorderRow || gx === gx0 || gx === gx1) { push(i); continue; }
-        const x = cellX(gx);
-        if (x * x + y * y > R2 + R * CELL) push(i);
+    if (p._hasExit) markSeg(p._exitX, p._exitY, trail[0].x, trail[0].y);
+    markSeg(prev.x, prev.y, p.x, p.y);
+    if (selfClose) {
+      if (closeIdx >= 0 && closeIdx < trail.length) markSeg(p.x, p.y, trail[closeIdx].x, trail[closeIdx].y);
+      else mark(p.x, p.y);
+    }
+
+    // Walls are ONLY our old land plus the new trail. Rival land is passable, so enclosures
+    // can annex neutral and enemy territory alike. Free cells use 4-connectivity, while
+    // diagonally touching wall cells still seal a corner (8-connected barrier).
+    const edgeExists = (wx, wy, side) => {
+      if (wx < 0 || wy < 0 || wx >= N || wy >= N) return false;
+      const idx = wy * N + wx;
+      if (o[idx] !== my && tmark[idx] !== stamp) return false;
+      let nx = wx, ny = wy;
+      if (side === 0) ny--; else if (side === 1) nx++; else if (side === 2) ny++; else nx--;
+      if (nx < 0 || ny < 0 || nx >= N || ny >= N) return false;
+      const ni = ny * N + nx;
+      return o[ni] !== my && tmark[ni] !== stamp;
+    };
+
+    // Enclosed regions are exactly the holes of the wall union. Trace the boundary cycles that
+    // touch the trail (turning left at diagonal pinches to keep 4-connected free regions apart);
+    // clockwise outer cycles have positive area, hole cycles have negative area. This finds any
+    // enclosed size/position, even huge areas bounded mostly by old land far outside the trail.
+    const touchedEdges = [];
+    const holeSeeds = [];
+    for (let ti = 0; ti < trailCells.length; ti++) {
+      const tcell = trailCells[ti];
+      const twx = tcell % N, twy = (tcell / N) | 0;
+      for (let side = 0; side < 4; side++) {
+        if ((edgeSeen[tcell] & (1 << side)) || !edgeExists(twx, twy, side)) continue;
+        let wx = twx, wy = twy, sd = side;
+        let area2 = 0, closed = false, startFree = -1, steps = 0;
+        while (steps <= 4 * N * N) {
+          const cell = wy * N + wx;
+          const bit = 1 << sd;
+          if (edgeSeen[cell] & bit) break;
+          if (!edgeSeen[cell]) touchedEdges.push(cell);
+          edgeSeen[cell] |= bit;
+          if (steps === 0) {
+            let fx = wx, fy = wy;
+            if (sd === 0) fy--; else if (sd === 1) fx++; else if (sd === 2) fy++; else fx--;
+            if (fx >= 0 && fy >= 0 && fx < N && fy < N) startFree = fy * N + fx;
+          }
+          if (sd === 0) area2 -= wy;
+          else if (sd === 1) area2 += wx + 1;
+          else if (sd === 2) area2 += wy + 1;
+          else area2 -= wx;
+          let vx, vy;
+          if (sd === 0) { vx = wx + 1; vy = wy; }
+          else if (sd === 1) { vx = wx + 1; vy = wy + 1; }
+          else if (sd === 2) { vx = wx; vy = wy + 1; }
+          else { vx = wx; vy = wy; }
+          const cand = [(sd + 3) & 3, sd, (sd + 1) & 3, (sd + 2) & 3];
+          let nwx = -1, nwy = -1, nsd = -1;
+          for (let k = 0; k < 4; k++) {
+            const nd = cand[k];
+            let cwx, cwy;
+            if (nd === 0) { cwx = vx; cwy = vy; }
+            else if (nd === 1) { cwx = vx - 1; cwy = vy; }
+            else if (nd === 2) { cwx = vx - 1; cwy = vy - 1; }
+            else { cwx = vx; cwy = vy - 1; }
+            if (edgeExists(cwx, cwy, nd)) { nwx = cwx; nwy = cwy; nsd = nd; break; }
+          }
+          if (nwx < 0) break;
+          steps++;
+          if (nwx === twx && nwy === twy && nsd === side) { closed = true; break; }
+          wx = nwx; wy = nwy; sd = nsd;
+        }
+        if (closed && area2 < 0 && startFree >= 0) holeSeeds.push(startFree);
       }
     }
-    while (head < tail) {
-      const i = q[head++];
-      const gx = i % N, gy = (i / N) | 0;
-      if (gx > gx0) push(i - 1);
-      if (gx < gx1) push(i + 1);
-      if (gy > gy0) push(i - N);
-      if (gy < gy1) push(i + N);
-    }
-    // Everything unseen & inside the ring is enclosed by our loop.
+    for (let i = 0; i < touchedEdges.length; i++) edgeSeen[touchedEdges[i]] = 0;
+
+    // Flood each enclosed hole (inside the storm ring) to claim every cell it contains.
     const gained = [];
     const lostBy = new Map();
-    for (let gy = gy0; gy <= gy1; gy++) {
-      const row = gy * N;
-      const y = cellY(gy);
-      for (let gx = gx0; gx <= gx1; gx++) {
-        const i = row + gx;
-        if (seen[i] === stamp || o[i] === my || tmark[i] === stamp) continue;
-        const x = cellX(gx);
-        if (x * x + y * y > Rlim2) continue;
-        gained.push(i);
-        if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
-      }
-    }
-    // The trail itself always becomes land: the new shape follows your drawn path exactly,
-    // and a self-closing circle stays connected to the old country through this corridor.
-    for (const i of trailCells) {
-      if (o[i] === my) continue;
+    const addGain = (i) => {
+      if (o[i] === my) return;
       const gx = i % N, gy = (i / N) | 0;
       const x = cellX(gx), y = cellY(gy);
-      if (x * x + y * y > Rlim2) continue;
+      if (x * x + y * y > Rlim2) return;
       gained.push(i);
       if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
-    }
-    if (selfClose) {
-      const hi = this._clampCell(p.x, p.y);
-      if (tmark[hi] !== stamp && o[hi] !== my) {
-        const x = cellX(hi % N), y = cellY((hi / N) | 0);
-        if (x * x + y * y <= Rlim2) {
-          gained.push(hi);
-          if (o[hi] > 0) lostBy.set(o[hi], (lostBy.get(o[hi]) || 0) + 1);
+    };
+    if (!this._queue || this._queue.length < 8192) this._queue = new Int32Array(8192);
+    let q = this._queue;
+    let tail = 0;
+    const enqueue = (i) => {
+      seen[i] = stamp;
+      if (tail >= q.length) {
+        const nq = new Int32Array(q.length * 2);
+        nq.set(q);
+        this._queue = q = nq;
+      }
+      q[tail++] = i;
+    };
+    for (let h = 0; h < holeSeeds.length; h++) {
+      const seed = holeSeeds[h];
+      if (seen[seed] === stamp || o[seed] === my || tmark[seed] === stamp) continue;
+      let head = 0;
+      tail = 0;
+      enqueue(seed);
+      while (head < tail) {
+        const i = q[head++];
+        addGain(i);
+        const gx = i % N, gy = (i / N) | 0;
+        if (gx > 0) {
+          const ni = i - 1;
+          if (seen[ni] !== stamp && o[ni] !== my && tmark[ni] !== stamp) enqueue(ni);
+        }
+        if (gx + 1 < N) {
+          const ni = i + 1;
+          if (seen[ni] !== stamp && o[ni] !== my && tmark[ni] !== stamp) enqueue(ni);
+        }
+        if (gy > 0) {
+          const ni = i - N;
+          if (seen[ni] !== stamp && o[ni] !== my && tmark[ni] !== stamp) enqueue(ni);
+        }
+        if (gy + 1 < N) {
+          const ni = i + N;
+          if (seen[ni] !== stamp && o[ni] !== my && tmark[ni] !== stamp) enqueue(ni);
         }
       }
     }
+    // The trail itself always becomes land: the new shape follows the drawn path exactly,
+    // and a self-closing circle stays connected to the old country through this corridor.
+    for (let t = 0; t < trailCells.length; t++) addGain(trailCells[t]);
+
     const cells = gained.length;
     if (cells === 0) { this._clearTrail(p); return; }
     let stolen = 0;
     const changed = this.changed;
-    for (const i of gained) {
+    for (let g = 0; g < gained.length; g++) {
+      const i = gained[g];
       const prevOwner = o[i];
       if (prevOwner > 0) { this.counts[prevOwner]--; stolen++; }
       o[i] = my;

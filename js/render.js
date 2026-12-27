@@ -14,8 +14,8 @@ const GN = GRID.N, GCELL = GRID.CELL, GHALF = GRID.HALF, GSIZE = GRID.SIZE;
 /* The full-colour flag itself tiles the land, scaled 1.4× larger than the original
  * 144×96 px motif to reduce repetition while keeping every flag's original colours. */
 const FLAG_TILE_SCALE = 1.4;
-const TILE_W = Math.round(GCELL * 12 * FLAG_TILE_SCALE);
 const TILE_H = Math.round(GCELL * 8 * FLAG_TILE_SCALE);
+const TILE_W = Math.round(TILE_H * 1.5); // keep the flags' exact 3:2 proportions
 
 export const THEMES = [
   {
@@ -63,6 +63,55 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, rr);
   ctx.arcTo(x, y, x + w, y, rr);
   ctx.closePath();
+}
+
+/* Round the corners of a traced territory contour so stair-stepped grid borders read as
+ * continuous smooth curves without changing the underlying ownership grid. */
+function addSmoothChain(path, pts, closed, tx, ty) {
+  const n = pts.length;
+  if (n === 0) return;
+  if (n === 1) { path.moveTo(tx(pts[0][0]), ty(pts[0][1])); return; }
+  if (n === 2) {
+    path.moveTo(tx(pts[0][0]), ty(pts[0][1]));
+    path.lineTo(tx(pts[1][0]), ty(pts[1][1]));
+    if (closed) path.closePath();
+    return;
+  }
+  const R = 0.5; // corner radius in grid cells (~6 px in world space)
+  const corner = (i) => {
+    const B = pts[i];
+    const A = closed ? pts[(i - 1 + n) % n] : pts[i - 1];
+    const C = closed ? pts[(i + 1) % n] : pts[i + 1];
+    const abx = A[0] - B[0], aby = A[1] - B[1];
+    const cbx = C[0] - B[0], cby = C[1] - B[1];
+    const ab = Math.hypot(abx, aby) || 1, cb = Math.hypot(cbx, cby) || 1;
+    const r = Math.min(R, ab * 0.5, cb * 0.5);
+    return {
+      ix: B[0] + abx / ab * r, iy: B[1] + aby / ab * r,
+      ox: B[0] + cbx / cb * r, oy: B[1] + cby / cb * r,
+      bx: B[0], by: B[1],
+    };
+  };
+  if (!closed) {
+    path.moveTo(tx(pts[0][0]), ty(pts[0][1]));
+    for (let i = 1; i < n - 1; i++) {
+      const c = corner(i);
+      path.lineTo(tx(c.ix), ty(c.iy));
+      path.quadraticCurveTo(tx(c.bx), ty(c.by), tx(c.ox), ty(c.oy));
+    }
+    path.lineTo(tx(pts[n - 1][0]), ty(pts[n - 1][1]));
+    return;
+  }
+  const c0 = corner(0);
+  path.moveTo(tx(c0.ox), ty(c0.oy));
+  for (let i = 1; i < n; i++) {
+    const c = corner(i);
+    path.lineTo(tx(c.ix), ty(c.iy));
+    path.quadraticCurveTo(tx(c.bx), ty(c.by), tx(c.ox), ty(c.oy));
+  }
+  path.lineTo(tx(c0.ix), ty(c0.iy));
+  path.quadraticCurveTo(tx(c0.bx), ty(c0.by), tx(c0.ox), ty(c0.oy));
+  path.closePath();
 }
 
 function hexA(hex, a) {
@@ -385,12 +434,17 @@ export class Renderer {
     const fills = new Map();
     for (let gy = y0; gy <= y1; gy++) {
       const row = gy * GN;
-      for (let gx = x0; gx <= x1; gx++) {
+      let gx = x0;
+      while (gx <= x1) {
         const ow = owner[row + gx];
-        if (ow <= 0) continue;
+        if (ow <= 0) { gx++; continue; }
+        let end = gx + 1;
+        while (end <= x1 && owner[row + end] === ow) end++;
         let path = fills.get(ow);
         if (!path) { path = new Path2D(); fills.set(ow, path); }
-        path.rect(gx * GCELL, gy * GCELL, GCELL, GCELL);
+        // Merge horizontal runs and overlap rows slightly so no grid seams show through.
+        path.rect(gx * GCELL, gy * GCELL, (end - gx) * GCELL, GCELL + 0.35);
+        gx = end;
       }
     }
     if (fills.size) {
@@ -449,6 +503,10 @@ export class Renderer {
     const borderPaths = new Map();
     const vx2s = (vx) => w2sX(vx * GCELL - GHALF);
     const vy2s = (vy) => w2sY(vy * GCELL - GHALF);
+    const isStraight = (a, b, c) => {
+      const dx1 = b[0] - a[0], dy1 = b[1] - a[1], dx2 = c[0] - b[0], dy2 = c[1] - b[1];
+      return dx1 * dy2 - dy1 * dx2 === 0 && dx1 * dx2 + dy1 * dy2 > 0;
+    };
     for (const [ow, g] of graphs) {
       const n = g.ax.length;
       const path = new Path2D();
@@ -456,11 +514,13 @@ export class Renderer {
         if (g.done[i]) continue;
         const startX = g.ax[i], startY = g.ay[i];
         let cur = i, closed = false;
-        path.moveTo(vx2s(startX), vy2s(startY));
+        const pts = [[startX, startY]];
         while (cur >= 0 && !g.done[cur]) {
           g.done[cur] = true;
           const nx = g.bx[cur], ny = g.by[cur];
-          path.lineTo(vx2s(nx), vy2s(ny));
+          const m = pts.length;
+          if (m >= 2 && isStraight(pts[m - 2], pts[m - 1], [nx, ny])) pts[m - 1] = [nx, ny];
+          else pts.push([nx, ny]);
           if (nx === startX && ny === startY) { closed = true; break; }
           const list = g.out.get(ny * VW + nx);
           cur = -1;
@@ -470,7 +530,20 @@ export class Renderer {
             }
           }
         }
-        if (closed) path.closePath();
+        if (closed) {
+          if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop();
+          let changed = true;
+          while (changed && pts.length >= 3) {
+            changed = false;
+            const m = pts.length;
+            for (let k = 0; k < m; k++) {
+              if (isStraight(pts[(k - 1 + m) % m], pts[k], pts[(k + 1) % m])) {
+                pts.splice(k, 1); changed = true; break;
+              }
+            }
+          }
+        }
+        if (pts.length) addSmoothChain(path, pts, closed, vx2s, vy2s);
       }
       borderPaths.set(ow, path);
     }
