@@ -121,6 +121,16 @@ const en = {
   err_room_closed: 'The room was closed.',
   serverNotSet: 'No server configured',
   youWonRoom: 'You won the round!',
+  // Long play (80% domination + respawn in the same room)
+  lobbyLongPlay: 'Long Play — win at 80% of the map',
+  lobbyLongHint: 'Open-ended round without a timer: it ends only when one flag controls 80% of all claimed land. Eliminated players respawn into this same room after 3 seconds.',
+  lobbyLongOnHint: 'Long Play is ON: first flag to 80% of claimed land wins; eliminated flags return to the same round after 3 seconds.',
+  spectatingRespawn: 'Down — returning to the arena in a moment…',
+  noticeRespawn: 'Back in the fight!',
+  hudDominationLead: 'Control {p}% of {goal}%',
+  hudDominationChase: 'You {p}% • Leader {top}% / {goal}%',
+  dominationTitle: 'Domination!',
+  dominationSub: '{name} controls 80% of all claimed land!',
   // Skins, coins & crates (cosmetic only)
   shopBtn: 'Skin Vault',
   shopBtnDesc: 'Flag-holder skins and surprise crates — earn coins every round.',
@@ -556,6 +566,16 @@ const ar = {
   err_room_closed: 'أُغلقت الغرفة.',
   serverNotSet: 'لم يُضبط الخادم',
   youWonRoom: 'لقد فزت بالجولة!',
+  // اللعب الطويل (السيطرة على 80% والعودة لنفس الغرفة)
+  lobbyLongPlay: 'اللعب الطويل — الفوز بـ80% من الخريطة',
+  lobbyLongHint: 'جولة مفتوحة بلا مؤقت: تنتهي فقط عندما يسيطر علم واحد على 80% من إجمالي الأراضي المملوكة. من يُقصى يعود تلقائيًا إلى نفس الغرفة بعد 3 ثوانٍ.',
+  lobbyLongOnHint: 'اللعب الطويل مفعّل: أول علم يصل إلى 80% من الأراضي المملوكة يفوز، ومن يُقصى يعود إلى نفس الجولة بعد 3 ثوانٍ.',
+  spectatingRespawn: 'أُقصيت مؤقتًا — تعود إلى الساحة بعد لحظات…',
+  noticeRespawn: 'عُدت إلى الساحة!',
+  hudDominationLead: 'سيطرتك {p}% من {goal}%',
+  hudDominationChase: 'سيطرتك {p}% • المتصدر {top}% / {goal}%',
+  dominationTitle: 'السيطرة على الخريطة!',
+  dominationSub: '{name} يسيطر على 80% من جميع الأراضي المملوكة!',
   // السكنات والعملات والصناديق (شكلية فقط)
   shopBtn: 'خزنة السكنات',
   shopBtnDesc: 'سكنات لشخصية العلم وصناديق مفاجآت — اكسب العملات من كل جولة.',

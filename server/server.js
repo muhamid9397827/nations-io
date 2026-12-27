@@ -24,6 +24,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const STEP = 1 / MP.TICK_HZ;
 const SNAP_EVERY = 1 / MP.SNAP_HZ;
+// Territory deltas are streamed in bounded chunks so a huge claim/collapse never serialises one
+// giant WebSocket frame and stalls the free-tier event loop.
+const TERR_CHUNK = 2400;
 const MAX_ROOMS = 400;
 const MAX_CONNS = 600;
 const ACTION_COST = 6;
@@ -191,10 +194,12 @@ export function createGameServer(options = {}) {
     wss.handleUpgrade(req, socket, head, (ws) => { wss.emit('connection', ws, req); });
   });
 
+  /* `msg` may be an object (serialised here) or an already-stringified frame. Broadcasts build the
+   * JSON string once and pass it to every member instead of re-stringifying the snapshot per client. */
   function send(client, msg) {
     if (!client || client.closed) return;
     if (client.ws.readyState !== 1) return;
-    try { client.ws.send(JSON.stringify(msg)); } catch (e) { /* socket closing */ }
+    try { client.ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg)); } catch (e) { /* socket closing */ }
   }
 
   function sendErr(client, code, ctx) { send(client, { t: 'error', code, ctx }); }
@@ -250,7 +255,7 @@ export function createGameServer(options = {}) {
     for (const id of room.members.keys()) wins[id] = room.wins.get(id) || 0;
     return {
       code: room.code, hostId: room.hostId, state: room.state,
-      bots: room.bots, targetTotal: room.targetTotal, rounds: room.rounds,
+      bots: room.bots, longPlay: !!room.longPlay, targetTotal: room.targetTotal, rounds: room.rounds,
       roundTime: opts.roundTimeLimit,
       players: [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country })),
       wins,
@@ -258,15 +263,16 @@ export function createGameServer(options = {}) {
   }
 
   function sendRoom(room) {
-    const msg = { t: 'room', room: roomView(room) };
-    for (const m of [...room.members.values()]) send(m.client, msg);
+    const raw = JSON.stringify({ t: 'room', room: roomView(room) });
+    for (const m of [...room.members.values()]) send(m.client, raw);
   }
 
   function createRoom(hostClient, name, country, playerKey) {
     const code = makeCode();
     const room = {
-      code, hostId: hostClient.id, state: 'lobby', bots: true, targetTotal: MP.TARGET_TOTAL,
+      code, hostId: hostClient.id, state: 'lobby', bots: true, longPlay: false, targetTotal: MP.TARGET_TOTAL,
       members: new Map(), wins: new Map(), sim: null, loop: null, evQueue: [], orbsSent: new Map(), terrSent: null,
+      terrPending: new Map(), trailSent: new Map(),
       tickAcc: 0, snapAcc: 0, lastTickAt: 0, rounds: 0, createdAt: Date.now(),
       roundKey: null, roundHumans: [], roundAbandoned: false,
     };
@@ -314,7 +320,8 @@ export function createGameServer(options = {}) {
     const seed = randomInt(0, 0xffffffff) >>> 0;
     const twistKeys = Object.keys(TWISTS);
     const twistId = twistKeys[randomInt(0, twistKeys.length)];
-    const sim = new Sim({ seed, humans, botCount, difficulty: 'normal', twistId, endOnHumanDeath: false });
+    const longPlay = !!room.longPlay;
+    const sim = new Sim({ seed, humans, botCount, difficulty: 'normal', twistId, endOnHumanDeath: false, longPlay });
 
     room.sim = sim;
     room.state = 'playing';
@@ -325,6 +332,8 @@ export function createGameServer(options = {}) {
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = sim.owner.slice();
+    room.terrPending = new Map();
+    room.trailSent = new Map();
     room.capsSent = new Map(sim.players.map((p) => [String(p.id), `${Math.round(p.capX)},${Math.round(p.capY)}`]));
     room.tickAcc = 0; room.snapAcc = 0;
     room.lastTickAt = performance.now();
@@ -332,7 +341,8 @@ export function createGameServer(options = {}) {
     const full = buildSnap(room, true);
     const ev = sim.drainEvents();
     if (ev.length) full.ev = ev;
-    for (const m of [...room.members.values()]) send(m.client, full);
+    const rawFull = JSON.stringify(full);
+    for (const m of [...room.members.values()]) send(m.client, rawFull);
     sendRoom(room);
 
     if (room.loop) clearInterval(room.loop);
@@ -356,32 +366,77 @@ export function createGameServer(options = {}) {
     for (const id of [...sent.keys()]) if (!current.has(id)) { orbsR.push(id); sent.delete(id); }
   }
 
-  /* Territory delta: flat [cellIndex, ownerCode, ...] pairs for cells whose owner changed
-   * since the last snapshot. The simulation records every owner change in `sim.changed`,
-   * so even a 2.56-million-cell world costs only O(changed cells) per snapshot. */
-  function diffTerritory(room, out) {
-    const sim = room.sim, cur = sim.owner, sent = room.terrSent;
+  /* Territory delta: cells whose owner changed since the last snapshot are coalesced in a pending
+   * map (latest owner wins) and streamed in bounded chunks, so a huge claim/collapse never sends a
+   * single enormous frame and never stalls the server. */
+  function diffTerritory(room, msg) {
+    const sim = room.sim, cur = sim.owner, sent = room.terrSent, pending = room.terrPending;
     for (const i of sim.changed) {
       const v = cur[i];
-      if (sent[i] !== v) { out.push(i, v); sent[i] = v; }
+      if (sent[i] !== v) { sent[i] = v; pending.set(i, v); }
     }
     sim.changed.clear();
-    return out.length > 0;
+    if (!pending.size) return;
+    const terr = [];
+    let n = 0;
+    for (const [i, v] of pending) {
+      terr.push(i, v);
+      pending.delete(i);
+      if (++n >= TERR_CHUNK) break;
+    }
+    if (terr.length) msg.terr = terr;
   }
 
-  /* Trails for rendering: { playerId: [x0,y0,x1,y1,...] } sampled every second point (denser
- * sampling keeps the smoothed MP trail line faithful to the authoritative collision trail). */
-  function encodeTrails(sim) {
-    const out = {};
+  /* Full trail sample for a fresh snapshot / joining client: { playerId: [x0,y0,...] } every second
+   * point, plus per-player stream cursors for the incremental updates that follow. */
+  function encodeTrailsFull(sim) {
+    const out = {}, next = new Map();
     for (const p of sim.players) {
       if (!p.alive || p.trail.length === 0) continue;
-      const flat = [];
-      for (let i = 0; i < p.trail.length; i += 2) flat.push(Math.round(p.trail[i].x), Math.round(p.trail[i].y));
-      const last = p.trail[p.trail.length - 1];
-      flat.push(Math.round(last.x), Math.round(last.y));
-      out[p.id] = flat;
+      const tr = p.trail, flat = [];
+      let idx = 0;
+      for (; idx < tr.length; idx += 2) flat.push(Math.round(tr[idx].x), Math.round(tr[idx].y));
+      const id = String(p.id);
+      out[id] = flat;
+      next.set(id, { seq: p.trailSeq || 0, next: idx });
     }
-    return out;
+    return { out, next };
+  }
+
+  /* Incremental trail stream: only newly recorded sampled points are appended each snapshot, and a
+   * cleared or restarted trail is flagged in trailR so the client drops its stale buffer. */
+  function diffTrails(room, msg) {
+    const sim = room.sim, sent = room.trailSent;
+    const up = {}, reset = [];
+    let hasUp = false;
+    for (const p of sim.players) {
+      const id = String(p.id);
+      const active = p.alive && p.trail.length > 0;
+      const prev = sent.get(id);
+      if (!active) {
+        if (prev) { reset.push(id); sent.delete(id); }
+        continue;
+      }
+      const seq = p.trailSeq || 0, tr = p.trail;
+      if (!prev || prev.seq !== seq) {
+        if (prev) reset.push(id);
+        const flat = [];
+        let idx = 0;
+        for (; idx < tr.length; idx += 2) flat.push(Math.round(tr[idx].x), Math.round(tr[idx].y));
+        up[id] = flat; hasUp = true;
+        sent.set(id, { seq, next: idx });
+      } else {
+        const add = [];
+        let idx = prev.next;
+        while (idx < tr.length) {
+          add.push(Math.round(tr[idx].x), Math.round(tr[idx].y));
+          idx += 2;
+        }
+        if (add.length) { up[id] = add; hasUp = true; prev.next = idx; }
+      }
+    }
+    if (reset.length) msg.trailR = reset;
+    if (hasUp) msg.trailU = up;
   }
 
   function buildSnap(room, full) {
@@ -393,7 +448,6 @@ export function createGameServer(options = {}) {
       state: sim.state,
       radius: Math.round(sim.radius * 10) / 10,
       players: sim.players.map(encodePlayer),
-      trails: encodeTrails(sim),
       powerups: sim.powerups.map((pw) => ({ id: pw.id, type: pw.type, x: Math.round(pw.x), y: Math.round(pw.y), ttl: Math.round(pw.ttl * 10) / 10 })),
       meteors: sim.meteors.map((m) => ({ x: Math.round(m.x), y: Math.round(m.y), r: m.r, timer: Math.round(Math.max(0, m.timer) * 100) / 100, hit: !!m.hit, impactT: Math.round((m.impactT || 0) * 100) / 100 })),
       event: sim.event ? { type: sim.event.type, phase: sim.event.phase, t: Math.round(sim.event.t * 100) / 100, warn: sim.event.warn, dur: sim.event.dur } : null,
@@ -409,14 +463,20 @@ export function createGameServer(options = {}) {
       msg.twistId = sim.twistId;
       msg.difficulty = sim.difficulty;
       msg.mapCells = sim.mapCells;
+      msg.longPlay = !!sim.longPlay;
+      msg.dominationShare = sim.dominationShare;
       msg.orbs = sim.orbs.map(encodeOrb);
       msg.territory = encodeTerritoryRLE(sim.owner);
       msg.territoryEncoding = 'rle';
       msg.gridN = GRID.N;
       msg.capitals = sim.players.map((p) => [p.id, Math.round(p.capX), Math.round(p.capY)]);
+      const trails = encodeTrailsFull(sim);
+      msg.trails = trails.out;
+      room.trailSent = trails.next;
       room.capsSent = new Map(sim.players.map((p) => [String(p.id), `${Math.round(p.capX)},${Math.round(p.capY)}`]));
       room.orbsSent = new Map(sim.orbs.map((o) => [o.id, { x: o.x, y: o.y, lifeQ: o.temp ? Math.ceil(o.life * 4) : 0, type: o.type }]));
       room.terrSent = sim.owner.slice();
+      room.terrPending = new Map();
       sim.changed.clear();
     } else {
       const ev = room.evQueue; room.evQueue = [];
@@ -425,8 +485,12 @@ export function createGameServer(options = {}) {
       diffOrbs(room, orbsU, orbsR);
       if (orbsU.length) msg.orbsU = orbsU;
       if (orbsR.length) msg.orbsR = orbsR;
-      const terr = [];
-      if (diffTerritory(room, terr)) msg.terr = terr;
+      diffTerritory(room, msg);
+      // Trail streaming: `trails` stays as a tiny object for wire compatibility while the actual
+      // data travels incrementally in trailU (appended points) / trailR (reset flags).
+      msg.trails = {};
+      msg.trailStream = 1;
+      diffTrails(room, msg);
       // Capitals are fixed except for rare natural relocation: only send changed coordinates.
       const caps = [];
       if (!room.capsSent) room.capsSent = new Map();
@@ -441,7 +505,9 @@ export function createGameServer(options = {}) {
 
   function broadcastSnap(room) {
     const msg = buildSnap(room, false);
-    for (const m of [...room.members.values()]) send(m.client, msg);
+    let raw;
+    try { raw = JSON.stringify(msg); } catch (e) { return; }
+    for (const m of [...room.members.values()]) send(m.client, raw);
   }
 
   function tickRoom(room) {
@@ -458,7 +524,7 @@ export function createGameServer(options = {}) {
       room.tickAcc -= STEP; steps++;
       sim.update(STEP);
       let evs = sim.drainEvents();
-      if (sim.state === 'playing' && sim.time >= opts.roundTimeLimit) {
+      if (!room.longPlay && sim.state === 'playing' && sim.time >= opts.roundTimeLimit) {
         sim.finish('time');
         evs = evs.concat(sim.drainEvents());
       }
@@ -486,6 +552,8 @@ export function createGameServer(options = {}) {
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = null;
+    room.terrPending = new Map();
+    room.trailSent = new Map();
     room.capsSent = null;
 
     const winnerId = sim.winnerId != null ? String(sim.winnerId) : null;
@@ -538,7 +606,8 @@ export function createGameServer(options = {}) {
     }
 
     const msg = { t: 'roundEnd', winnerId, reason, twistId: sim.twistId, players, roomWins, tournament: tournamentInfo };
-    for (const m of [...room.members.values()]) send(m.client, msg);
+    const rawEnd = JSON.stringify(msg);
+    for (const m of [...room.members.values()]) send(m.client, rawEnd);
     sendRoom(room);
     log(`room ${room.code} round ended (${reason}, winner ${winnerId || 'none'})`);
     if (room.members.size === 0) destroyRoom(room);
@@ -551,6 +620,8 @@ export function createGameServer(options = {}) {
     room.evQueue = [];
     room.orbsSent = new Map();
     room.terrSent = null;
+    room.terrPending = new Map();
+    room.trailSent = new Map();
     room.capsSent = null;
     sendRoom(room);
   }
@@ -618,6 +689,15 @@ export function createGameServer(options = {}) {
         if (room.hostId !== client.id) { sendErr(client, 'not_host', 'lobby'); return; }
         if (room.state !== 'lobby') { sendErr(client, 'room_started', 'lobby'); return; }
         room.bots = !!msg.on;
+        sendRoom(room);
+        return;
+      }
+      case 'setLongPlay': {
+        const room = client.room;
+        if (!room) return;
+        if (room.hostId !== client.id) { sendErr(client, 'not_host', 'lobby'); return; }
+        if (room.state !== 'lobby') { sendErr(client, 'room_started', 'lobby'); return; }
+        room.longPlay = !!msg.on;
         sendRoom(room);
         return;
       }

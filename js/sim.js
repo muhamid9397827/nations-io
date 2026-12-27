@@ -233,7 +233,13 @@ export class Sim {
 
     this.humans = (opts.humans || (opts.human ? [opts.human] : [])).map((h) => ({ ...h }));
     this.botCount = Math.max(0, opts.botCount ?? 0);
-    this.endOnHumanDeath = opts.endOnHumanDeath ?? (this.humans.length === 1 && this.botCount > 0);
+    // Long-play / domination rooms: no timer or last-flag ending; the round ends only when one flag
+    // controls dominationShare (80% by default) of all claimed land, and eliminated flags respawn
+    // into the same ongoing round after a short delay.
+    this.longPlay = !!opts.longPlay;
+    this.dominationShare = clamp(Number(opts.dominationShare) || 0.8, 0.5, 0.95);
+    this.respawnDelay = 3;
+    this.endOnHumanDeath = this.longPlay ? false : (opts.endOnHumanDeath ?? (this.humans.length === 1 && this.botCount > 0));
 
     this.startRadius = this.twist.startRadius || TUNING.START_RADIUS;
     this.shrinkStart = this.twist.shrinkStart ?? TUNING.SHRINK_START;
@@ -323,6 +329,7 @@ export class Sim {
       orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
+      trailSeq: 0, respawnAt: 0, respawns: 0,
       _exitX: 0, _exitY: 0, _hasExit: false, _landX: 0, _landY: 0, _landKnown: false, _offLand: false,
       _prevX: 0, _prevY: 0,
       recallT: 0, _cutBlockCd: 0, autoPilot: false, _idleX: 0, _idleY: 0,
@@ -2930,18 +2937,36 @@ export class Sim {
     // Measurable capital-siege tracking (used for the defence stat/medal).
     this._updateCapitalThreats(dt);
 
+    // Long play: bring eliminated flags back into the same ongoing round after their delay.
+    if (this.longPlay) this._updateRespawns();
+
     // Alive count and round end.
     const alive = this.players.filter((p) => p.alive);
     this.aliveCount = alive.length;
-    const human = this.players.find((p) => p.isHuman);
-    if (this.humans.length > 0 && this.endOnHumanDeath && human && !human.alive) {
-      const top = alive.slice().sort((a, b) => this._cmpAlive(a, b))[0];
-      this._endRound('eliminated', top ? top.id : null);
-    } else if (alive.length <= 1) {
-      this._endRound('last-flag', alive[0] ? alive[0].id : null);
-    } else if (this.time >= TUNING.END_TIME) {
-      const top = alive.slice().sort((a, b) => this._cmpAlive(a, b))[0];
-      this._endRound('time', top ? top.id : null);
+    if (this.longPlay) {
+      // Domination only: no timer, no last-flag ending. The round ends the moment one flag holds
+      // at least dominationShare (80% by default) of all claimed land in the arena.
+      let total = 0, top = null;
+      for (const p of alive) total += this.counts[p.idx] || 0;
+      for (const p of alive) {
+        const c = this.counts[p.idx] || 0;
+        p.share = total > 0 ? c / total : 0;
+        if (c > (top ? (this.counts[top.idx] || 0) : -1)) top = p;
+      }
+      if (top && total > 0 && (this.counts[top.idx] || 0) / total >= this.dominationShare) {
+        this._endRound('domination', top.id);
+      }
+    } else {
+      const human = this.players.find((p) => p.isHuman);
+      if (this.humans.length > 0 && this.endOnHumanDeath && human && !human.alive) {
+        const top = alive.slice().sort((a, b) => this._cmpAlive(a, b))[0];
+        this._endRound('eliminated', top ? top.id : null);
+      } else if (alive.length <= 1) {
+        this._endRound('last-flag', alive[0] ? alive[0].id : null);
+      } else if (this.time >= TUNING.END_TIME) {
+        const top = alive.slice().sort((a, b) => this._cmpAlive(a, b))[0];
+        this._endRound('time', top ? top.id : null);
+      }
     }
   }
 
@@ -2949,6 +2974,7 @@ export class Sim {
 
   _clearTrail(p) {
     p.trail.length = 0; p.trailLen = 0; p.trailT = 0;
+    p.trailSeq = (p.trailSeq || 0) + 1; // lets multiplayer trail streaming detect a fresh trail
     p._hasExit = false; p._landKnown = false;
   }
 
@@ -3899,7 +3925,14 @@ export class Sim {
     if (victim.rivalry) this._endRivalry(victim, 'failed');
     victim.alive = false;
     victim.energy = 0;
-    victim.place = Math.max(1, aliveBefore);
+    if (this.longPlay) {
+      // Long play: elimination is temporary. Keep the flag in the same room and bring it back
+      // shortly on a fresh plot; no immunity or protection is granted on respawn.
+      victim.place = 0;
+      victim.respawnAt = this.time + this.respawnDelay;
+    } else {
+      victim.place = Math.max(1, aliveBefore);
+    }
     victim.eliminatedAt = this.time;
     victim.dashTime = 0; victim.shield = 0; victim.aegis = 0;
     this._clearTrail(victim);
@@ -3969,6 +4002,123 @@ export class Sim {
     }
   }
 
+  /* Long play: pick a fair free plot inside the current ring for a returning flag. Prefers an
+   * unowned square away from rivals; shrinks the plot if the arena is crowded and only as a last
+   * resort (fully crowded arena) takes a small plot with the fewest existing cells, never a capital. */
+  _respawnSquare(p) {
+    const R = this.radius;
+    const rMax = Math.max(160, R - 70);
+    const caps = new Set();
+    for (const e of this.players) if (e !== p && e.alive) caps.add((e.capGy || 0) * N + (e.capGx || 0));
+    const halves = [TUNING.HOME_HALF, 5, 4];
+    let fallback = null, fallbackScore = -1e9;
+    const limit2 = (R - 34) * (R - 34);
+    for (const half of halves) {
+      const sq = half * 2;
+      let best = null, bestScore = -1e9;
+      for (let attempt = 0; attempt < 120; attempt++) {
+        const a = this.rng() * Math.PI * 2;
+        const rr = Math.sqrt(this.rng()) * Math.max(70, rMax - CELL * half * 1.6);
+        const hx = Math.cos(a) * rr, hy = Math.sin(a) * rr;
+        const gx0 = Math.floor((hx + HALF) / CELL) - half;
+        const gy0 = Math.floor((hy + HALF) / CELL) - half;
+        if (gx0 < 1 || gy0 < 1 || gx0 + sq >= N || gy0 + sq >= N) continue;
+        let occupied = 0, blocked = false;
+        for (let dy = 0; dy < sq && !blocked; dy++) {
+          const gy = gy0 + dy;
+          for (let dx = 0; dx < sq; dx++) {
+            const gx = gx0 + dx, i = gy * N + gx;
+            if (caps.has(i)) { blocked = true; break; }
+            const x = cellX(gx), y = cellY(gy);
+            if (x * x + y * y > limit2) { blocked = true; break; }
+            if (this.owner[i] !== 0) occupied++;
+          }
+        }
+        if (blocked) continue;
+        const cx = (gx0 + half) * CELL - HALF, cy = (gy0 + half) * CELL - HALF;
+        let far = 1e9;
+        for (const e of this.players) {
+          if (e === p || !e.alive) continue;
+          far = Math.min(far, hypot(cx - e.x, cy - e.y), hypot(cx - e.capX, cy - e.capY));
+        }
+        const centrality = 1 - clamp(rr / Math.max(1, rMax), 0, 1);
+        const sc = Math.min(far, 760) + centrality * 80 + this.rng() * 55 - occupied * 900;
+        if (occupied === 0) {
+          if (sc > bestScore) { bestScore = sc; best = { gx0, gy0, half }; }
+        } else if (half === 4 && sc > fallbackScore) {
+          fallbackScore = sc; fallback = { gx0, gy0, half };
+        }
+      }
+      if (best) return best;
+    }
+    return fallback;
+  }
+
+  _respawnPlayer(p) {
+    if (!p || p.alive || this.state !== 'playing') return false;
+    const spot = this._respawnSquare(p);
+    if (!spot) return false;
+    const half = spot.half, sq = half * 2, gx0 = spot.gx0, gy0 = spot.gy0;
+    let sx = 0, sy = 0, count = 0;
+    for (let dy = 0; dy < sq; dy++) {
+      for (let dx = 0; dx < sq; dx++) {
+        const gx = gx0 + dx, gy = gy0 + dy, i = gy * N + gx;
+        const prev = this.owner[i];
+        if (prev !== p.idx) {
+          if (prev > 0) {
+            this.counts[prev] = Math.max(0, this.counts[prev] - 1);
+            const pv = this.players[prev - 1];
+            if (pv) pv.cells = this.counts[prev];
+          }
+          this.counts[p.idx]++;
+          this.owner[i] = p.idx;
+          this.changed.add(i);
+        }
+        sx += cellX(gx); sy += cellY(gy); count++;
+      }
+    }
+    this.counts[p.idx] = count;
+    this.territoryVersion++;
+    p.cells = count;
+    if (count > (p.maxCells || 0)) p.maxCells = count;
+    p.x = sx / count; p.y = sy / count;
+    p.angle = (Math.atan2(-p.y, -p.x) || 0) + (this.rng() - 0.5) * 0.6;
+    p._prevX = p.x; p._prevY = p.y;
+    p._idleX = p.x; p._idleY = p.y;
+    p._landX = p.x; p._landY = p.y; p._landKnown = true; p._offLand = false;
+    p._hasExit = false; p._exitX = 0; p._exitY = 0;
+    p.trail.length = 0; p.trailLen = 0; p.trailT = 0;
+    p.trailMinX = p.trailMaxX = p.x; p.trailMinY = p.trailMaxY = p.y;
+    p.trailSeq = (p.trailSeq || 0) + 1;
+    this._setCapitalCell(p, gx0 + half - 1, gy0 + half - 1);
+    const startEnergy = Math.max(TUNING.START_ENERGY, this.twist.startEnergy || TUNING.START_ENERGY);
+    p.alive = true; p.place = 0; p.respawnAt = 0; p.respawns = (p.respawns || 0) + 1;
+    p.energy = startEnergy; p.maxEnergy = Math.max(p.maxEnergy || 0, p.energy);
+    p.eliminatedAt = 0; p.eliminatedBy = null; p.eliminatedByName = ''; p.eliminatedByCountry = ''; p.eliminatedCause = '';
+    p.shield = 0; p.shieldCd = 0; p.dashCd = 0; p.dashTime = 0; p.dashDx = 1; p.dashDy = 0;
+    p.overdrive = 0; p.aegis = 0; p.magnet = 0; p.hitFlash = 0; p.recallT = 0; p._cutBlockCd = 0;
+    p.vx = 0; p.vy = 0;
+    p._capThreatBy = 0; p._capThreatStart = 0; p._capThreatUntil = 0; p._capThreatConfirmed = false;
+    p._grudgeIdx = 0; p._grudgeT = 0;
+    p._lostSpots = [];
+    p.rivalry = null; p.rivalryCd = 0;
+    p.input.x = 0; p.input.y = 0; p.input.dash = false; p.input.shield = false;
+    // Bots (and autopilot humans) get fresh AI state with the same persona and shared rules.
+    if (p.isBot || p.autoPilot) p.bot = this._createBotAI(p.bot && p.bot.profile ? p.bot.profile : null);
+    else p.bot = null;
+    this._refreshShares();
+    this.emit({ type: 'respawn', id: p.id, x: p.x, y: p.y, country: p.country, name: p.name, respawns: p.respawns, cells: count });
+    return true;
+  }
+
+  _updateRespawns() {
+    if (!this.longPlay) return;
+    for (const p of this.players) {
+      if (p.alive || !(p.respawnAt > 0) || this.time < p.respawnAt) continue;
+      if (!this._respawnPlayer(p)) p.respawnAt = this.time + 0.35; // arena momentarily packed; retry shortly
+    }
+  }
+
   _endRound(reason, winnerId) {
     if (this.state !== 'playing') return;
     this.state = 'ended';
@@ -3977,6 +4127,9 @@ export class Sim {
     this.winnerId = winnerId;
     const alive = this.players.filter((p) => p.alive).sort((a, b) => this._cmpAlive(a, b));
     alive.forEach((p, i) => { p.place = i + 1; });
+    // Flags waiting to respawn in long play have no place yet: rank them after the survivors.
+    let nextPlace = alive.length + 1;
+    for (const p of this.players) if (!p.alive && !(p.place > 0)) p.place = nextPlace++;
     this.emit({ type: 'end', reason, winnerId });
   }
 

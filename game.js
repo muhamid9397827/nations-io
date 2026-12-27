@@ -100,7 +100,9 @@ const R = {};
   ['lobbyCode', 'lobby-code'], ['btnCopyCode', 'btn-copy-code'], ['btnCopyLink', 'btn-copy-link'],
   ['lobbyInviteLink', 'lobby-invite-link'], ['lobbyCount', 'lobby-count'],
   ['lobbyPlayers', 'lobby-players'], ['lobbyBotsWrap', 'lobby-bots-wrap'],
-  ['lobbyBots', 'lobby-bots'], ['lobbyRoleHint', 'lobby-role-hint'],
+  ['lobbyBots', 'lobby-bots'],
+  ['lobbyLong', 'lobby-long'], ['lobbyLongWrap', 'lobby-long-wrap'], ['lobbyLongHint', 'lobby-long-hint'],
+  ['lobbyRoleHint', 'lobby-role-hint'],
   ['lobbyError', 'lobby-error'], ['btnStartMatch', 'btn-start-match'],
   ['btnLeaveRoom', 'btn-leave-room'],
   ['loading', 'loading-screen'], ['loadingText', 'loading-text'], ['toast', 'toast'],
@@ -823,6 +825,18 @@ function paintHud(s) {
       gapTxt = t('hudLeading');
     }
   }
+  // Long play: replace the generic rank gap with live progress toward the 80% domination goal.
+  if (s.longPlay && self.alive) {
+    const goal = Math.round((s.dominationShare || 0.8) * 100);
+    const myShare = totalCells > 0 ? Math.round(((self.cells || 0) / totalCells) * 100) : 0;
+    if (rank === 1) {
+      gapTxt = t('hudDominationLead', { p: myShare, goal });
+    } else {
+      const lead = ranked.find((p) => p.alive && p.cells > 0);
+      const topShare = lead && totalCells > 0 ? Math.round(((lead.cells || 0) / totalCells) * 100) : 0;
+      gapTxt = t('hudDominationChase', { p: myShare, top: topShare, goal });
+    }
+  }
   if (hudCache.gap !== gapTxt) { hudCache.gap = gapTxt; if (R.hudGap) R.hudGap.textContent = gapTxt; }
 
   let extra = '';
@@ -841,11 +855,12 @@ function paintHud(s) {
     showRoundNotice('capthreat', `${flagTag(self.country)}<span>${esc(t('hudCapitalThreat'))}</span>`, 2600, 9000);
   }
 
-  const tm = fmtTime(s.timeLeft);
+  // Long play has no countdown: show elapsed match time; normal rounds keep the remaining time.
+  const tm = s.longPlay ? fmtTime(s.time) : fmtTime(s.timeLeft);
   if (hudCache.time !== tm) { hudCache.time = tm; R.hudTime.textContent = tm; }
   const aliveTxt = t('hudAliveShort', { n: s.alive });
   if (hudCache.alive !== aliveTxt) { hudCache.alive = aliveTxt; R.hudAlive.textContent = aliveTxt; }
-  const finalStretch = s.timeLeft <= 60 && s.timeLeft > 0 && self.alive;
+  const finalStretch = !s.longPlay && s.timeLeft <= 60 && s.timeLeft > 0 && self.alive;
   if (hudCache.finalStretch !== finalStretch) {
     hudCache.finalStretch = finalStretch;
     R.hud.classList.toggle('final-stretch', finalStretch);
@@ -895,7 +910,12 @@ function paintHud(s) {
   if (s.twistId && hudCache.twist !== s.twistId) { hudCache.twist = s.twistId; setTwistPill(s.twistId); }
   paintEvent(s.event);
   paintChips(self);
-  setHidden(R.spectate, !(mode === 'mp' && mp.inGame && !mp.ended && !self.alive));
+  if (R.spectate) {
+    const specOn = mode === 'mp' && mp.inGame && !mp.ended && !self.alive;
+    setHidden(R.spectate, !specOn);
+    const specTxt = (mp.longPlay || s.longPlay) ? t('spectatingRespawn') : t('spectating');
+    if (hudCache.specTxt !== specTxt) { hudCache.specTxt = specTxt; R.spectate.textContent = specTxt; }
+  }
   pruneFeed(performance.now());
 }
 
@@ -929,6 +949,15 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
     const byMe = e.by != null && String(e.by) === String(localId);
     const victimMe = e.victim != null && String(e.victim) === String(localId);
     switch (e.type) {
+      case 'respawn': {
+        // Long-play rooms bring eliminated flags back into the same ongoing round.
+        if (mine) {
+          if (renderer) renderer.cam.snap = true;
+          showRoundNotice('respawn', `<span>${esc(t('noticeRespawn'))}</span>`, 2200, 2500);
+          sfx.play('shield');
+        }
+        break;
+      }
       case 'orb': if (mine) sfx.play('orb', { combo: e.combo }); break;
       case 'gold': if (mine) sfx.play('gold'); break;
       case 'dash': if (mine) sfx.play('dash'); break;
@@ -1443,6 +1472,9 @@ function paintResult(d) {
     else if (hasEliminator && s.eliminatedCause === 'cut') sub = t('elimByCut', { name: elimName, country: elimCountryName });
     else if (hasEliminator) sub = t('elimByAnnexed', { name: elimName, country: elimCountryName });
     else sub = t('eliminatedDesc');
+  } else if (d.reason === 'domination') {
+    titleKey = 'dominationTitle';
+    sub = t('dominationSub', { name: d.winnerName });
   } else if (d.reason === 'time') {
     titleKey = 'timeUp';
     sub = t('winByTime', { name: d.winnerName });
@@ -1753,6 +1785,8 @@ const mp = {
   players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
   grid: null, gridVersion: 0, trails: new Map(), mapCells: 0, rivalries: [], capitals: new Map(),
   snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null, roundRecorded: false,
+  // Long-play room option, local movement prediction and remote facing cache for multiplayer.
+  longPlay: false, dominationShare: 0.8, pred: null, remoteAngles: new Map(),
 };
 
 function decodeTrails(obj) {
@@ -1840,6 +1874,7 @@ function mpLeaveRoom() {
   mp.players = []; mp.playerMap = new Map(); mp.orbs = new Map();
   mp.powerups = []; mp.meteors = []; mp.event = null; mp.snaps = []; mp.inputAcc = 0;
   mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = []; mp.capitals = new Map();
+  mp.longPlay = false; mp.dominationShare = 0.8; mp.pred = null; mp.remoteAngles.clear();
   mp.autoJoin = null;
   setMpError('', 'connect');
   setMpError('', 'lobby');
@@ -2030,6 +2065,10 @@ function renderLobby(room) {
   R.lobbyBots.checked = !!room.bots;
   R.lobbyBots.disabled = !me;
   R.lobbyBotsWrap.classList.toggle('disabled', !me);
+  R.lobbyLong.checked = !!room.longPlay;
+  R.lobbyLong.disabled = !me;
+  if (R.lobbyLongWrap) R.lobbyLongWrap.classList.toggle('disabled', !me);
+  if (R.lobbyLongHint) setText(R.lobbyLongHint, t(room.longPlay ? 'lobbyLongOnHint' : 'lobbyLongHint'));
   const humans = members.length;
   const bots = room.bots ? Math.max(0, (room.targetTotal || NET.TARGET_TOTAL) - humans) : 0;
   const total = humans + bots;
@@ -2042,6 +2081,7 @@ function renderLobby(room) {
 function onMpRoom(room) {
   clearTimeout(mp.actionTimer);
   mp.room = room;
+  mp.longPlay = !!room.longPlay;
   if (Number(room.roundTime) > 0) mp.roundTime = Number(room.roundTime);
   if (room.state !== 'lobby') return; // playing/ended updates are carried by snapshots & roundEnd
   // Entering the lobby for the first time, or coming back from a finished round.
@@ -2057,6 +2097,7 @@ function onMpRoom(room) {
     mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
     mp.orbs = new Map(); mp.powerups = []; mp.meteors = []; mp.event = null;
     mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = []; mp.capitals = new Map();
+    mp.pred = null; mp.remoteAngles.clear();
     resetHudCache();
     lastTwistId = null;
     if (!attractSim || attractSim.state === 'ended') newAttractSim(); else renderer.reset(attractSim.seed);
@@ -2088,6 +2129,10 @@ function applyFullSnap(full, now) {
   mp.meteors = full.meteors || [];
   mp.event = full.event || null;
   mp.mapCells = full.mapCells || 0;
+  mp.longPlay = !!full.longPlay;
+  mp.dominationShare = Number(full.dominationShare) || 0.8;
+  mp.pred = null;
+  mp.remoteAngles.clear();
   if (Array.isArray(full.territory)) {
     const grid = new Int16Array(GRID.N * GRID.N);
     if (full.territoryEncoding === 'rle') decodeTerritoryRLE(full.territory, grid);
@@ -2158,7 +2203,22 @@ function onMpSnap(msg) {
     for (let i = 0; i + 1 < msg.terr.length; i += 2) mp.grid[msg.terr[i]] = msg.terr[i + 1];
     if (msg.terr.length) mp.gridVersion = (mp.gridVersion || 0) + 1;
   }
-  if (msg.trails) mp.trails = decodeTrails(msg.trails);
+  // Legacy/full trail snapshots (without the incremental marker) replace the map outright.
+  if (msg.trails && !msg.trailStream) mp.trails = decodeTrails(msg.trails);
+  // Incremental trail stream: resets first, then append only newly recorded points.
+  if (msg.trailR) for (const id of msg.trailR) mp.trails.delete(String(id));
+  if (msg.trailU) {
+    for (const key of Object.keys(msg.trailU)) {
+      const add = msg.trailU[key];
+      if (!Array.isArray(add) || add.length < 2) continue;
+      const id = String(key), cur = mp.trails.get(id);
+      if (cur && Array.isArray(cur)) {
+        for (let i = 0; i + 1 < add.length; i += 2) cur.push(add[i], add[i + 1]);
+      } else {
+        mp.trails.set(id, add.slice());
+      }
+    }
+  }
   if (Array.isArray(msg.rivalries)) mp.rivalries = msg.rivalries;
   if (Array.isArray(msg.capitals)) {
     if (!mp.capitals) mp.capitals = new Map();
@@ -2169,7 +2229,92 @@ function onMpSnap(msg) {
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps.push({ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId });
   if (mp.snaps.length > 24) mp.snaps.splice(0, mp.snaps.length - 24);
+  // Pull the local prediction gently toward the authoritative position for our own flag.
+  if (mp.selfId != null) reconcilePrediction(mp.playerMap.get(String(mp.selfId)), now);
   if (msg.ev && msg.ev.length) processMpEvents(msg.ev);
+}
+
+/* ----------------------------------------- local multiplayer prediction */
+function localServerPlayer() {
+  if (mp.selfId == null) return null;
+  return mp.playerMap.get(String(mp.selfId)) || mp.players.find((p) => String(p.id) === String(mp.selfId)) || null;
+}
+function initPrediction(p) {
+  if (!p || !p.alive) { mp.pred = null; return null; }
+  const sp = Math.hypot(p.vx || 0, p.vy || 0);
+  let angle = sp > 1 ? Math.atan2(p.vy, p.vx) : (mp.pred && Number.isFinite(mp.pred.angle) ? mp.pred.angle : 0);
+  if ((p.dashTime || 0) > 0.02 && (p.dashDx || p.dashDy)) angle = Math.atan2(p.dashDy, p.dashDx);
+  mp.pred = {
+    id: String(p.id), x: p.x, y: p.y,
+    vx: sp > 1 ? p.vx : 0, vy: sp > 1 ? p.vy : 0, angle,
+    dashTime: p.dashTime || 0, dashPredictAt: 0,
+    dashDx: p.dashDx || Math.cos(angle), dashDy: p.dashDy || Math.sin(angle),
+    overdrive: p.overdrive || 0, alive: true,
+  };
+  return mp.pred;
+}
+function reconcilePrediction(p, now = performance.now()) {
+  if (!p) { mp.pred = null; return; }
+  if (!p.alive) { if (mp.pred) mp.pred.alive = false; return; }
+  const wasDead = !mp.pred || !mp.pred.alive;
+  if (!mp.pred || wasDead) {
+    initPrediction(p);
+    if (wasDead && renderer) renderer.cam.snap = true;
+    return;
+  }
+  const pred = mp.pred;
+  const errX = p.x - pred.x, errY = p.y - pred.y;
+  const err = Math.hypot(errX, errY);
+  if (err > 190) {
+    // Respawn / teleport / heavy packet loss: resync straight to the authoritative position.
+    initPrediction(p);
+    if (renderer) renderer.cam.snap = true;
+    return;
+  }
+  // Soft reconciliation toward the server position without visible rubber-banding.
+  const blend = 0.28;
+  pred.x += errX * blend; pred.y += errY * blend;
+  pred.overdrive = p.overdrive || 0;
+  const sd = p.dashTime || 0;
+  if (sd > 0.02) {
+    pred.dashTime = sd; pred.dashPredictAt = 0;
+    if (p.dashDx || p.dashDy) { pred.dashDx = p.dashDx; pred.dashDy = p.dashDy; }
+  } else if (pred.dashTime > 0) {
+    // A locally predicted dash gets a short grace for the server snapshot to confirm it; only an
+    // actually rejected/expired dash is bled out quickly.
+    if (!pred.dashPredictAt || now - pred.dashPredictAt > 420) pred.dashTime = Math.min(pred.dashTime, 0.06);
+  }
+}
+function stepPrediction(dt) {
+  const pred = mp.pred;
+  if (!pred || !pred.alive || !(dt > 0)) return;
+  const step = Math.min(dt, 0.05);
+  const dx = aim.has ? aim.lastX : 0, dy = aim.has ? aim.lastY : 0;
+  const hasInput = Math.hypot(dx, dy) > 0.08;
+  if (hasInput) {
+    const targetAngle = Math.atan2(dy, dx);
+    let da = targetAngle - pred.angle;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    const turnK = 1 - Math.exp(-TUNING.TURN_SMOOTH * step);
+    const maxTurn = TUNING.STEER * step * (pred.dashTime > 0 ? 0.65 : 1);
+    pred.angle += clamp(da * turnK, -maxTurn, maxTurn);
+    if (pred.angle > Math.PI) pred.angle -= Math.PI * 2;
+    else if (pred.angle < -Math.PI) pred.angle += Math.PI * 2;
+  }
+  let speed = 0;
+  if (hasInput || pred.dashTime > 0) {
+    const maxSpeed = TUNING.SPEED * (pred.overdrive > 0 ? 1.16 : 1);
+    const boost = pred.dashTime > 0 ? TUNING.DASH_IMPULSE * (pred.dashTime / TUNING.DASH_TIME) : 0;
+    speed = maxSpeed + boost;
+  }
+  pred.vx = Math.cos(pred.angle) * speed;
+  pred.vy = Math.sin(pred.angle) * speed;
+  pred.x += pred.vx * step; pred.y += pred.vy * step;
+  const LIM = GRID.HALF - 16;
+  if (pred.x < -LIM) { pred.x = -LIM; pred.vx = 0; } else if (pred.x > LIM) { pred.x = LIM; pred.vx = 0; }
+  if (pred.y < -LIM) { pred.y = -LIM; pred.vy = 0; } else if (pred.y > LIM) { pred.y = LIM; pred.vy = 0; }
+  if (pred.dashTime > 0) pred.dashTime = Math.max(0, pred.dashTime - step);
 }
 
 function buildMpScene(now) {
@@ -2190,8 +2335,18 @@ function buildMpScene(now) {
     state = b.state || state;
     scenePlayers = b.players.map((p) => {
       const pa = a.byId.get(String(p.id));
-      if (!pa || pa === p) return p;
-      return { ...p, x: lerp(pa.x, p.x, alpha), y: lerp(pa.y, p.y, alpha) };
+      const merged = (!pa || pa === p) ? p : {
+        ...p,
+        x: lerp(pa.x, p.x, alpha), y: lerp(pa.y, p.y, alpha),
+        vx: lerp(pa.vx || 0, p.vx || 0, alpha), vy: lerp(pa.vy || 0, p.vy || 0, alpha),
+      };
+      const id = String(p.id);
+      const sp = Math.hypot(merged.vx || 0, merged.vy || 0);
+      let angle = merged.angle;
+      if (sp > 1) angle = Math.atan2(merged.vy, merged.vx);
+      else if (angle == null) angle = mp.remoteAngles.get(id) || 0;
+      if (angle != null) mp.remoteAngles.set(id, angle);
+      return angle == null ? merged : { ...merged, angle };
     });
   }
   const elapsed = state === 'playing' ? clamp((now - newestAt) / 1000, 0, 0.25) : 0;
@@ -2219,12 +2374,41 @@ function buildMpScene(now) {
       return c ? { ...p, capitalX: c.x, capitalY: c.y } : p;
     });
   }
-  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event, territory, trailMap: mp.trails, mapCells: mp.mapCells, rivalries: mp.rivalries };
+  // The local flag uses client-side prediction so steering responds immediately instead of
+  // waiting a full round-trip + interpolation window; snapshots keep reconciling it.
+  const selfKey = mp.selfId != null ? String(mp.selfId) : null;
+  if (selfKey && mp.pred && mp.pred.alive) {
+    const pred = mp.pred;
+    scenePlayers = scenePlayers.map((p) => {
+      if (String(p.id) !== selfKey) return p;
+      return {
+        ...p,
+        x: pred.x, y: pred.y, vx: pred.vx || 0, vy: pred.vy || 0, angle: pred.angle,
+        dashTime: pred.dashTime || 0, dashDx: pred.dashDx || p.dashDx, dashDy: pred.dashDy || p.dashDy,
+        overdrive: pred.overdrive || 0,
+      };
+    });
+  }
+  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event, territory, trailMap: mp.trails, mapCells: mp.mapCells, rivalries: mp.rivalries, longPlay: mp.longPlay, dominationShare: mp.dominationShare };
 }
 
 function updateMp(dt) {
   if (!mp.inGame) return;
   const now = performance.now();
+  // Commit any confirmed sharp-turn mouse reversal before predicting this frame.
+  pollPendingSteer();
+  // 1) Advance local prediction (authoritative snapshots softly reconcile it).
+  const authSelf = localServerPlayer();
+  if (authSelf && authSelf.alive) {
+    if (!mp.pred || !mp.pred.alive) {
+      initPrediction(authSelf);
+      if (renderer) renderer.cam.snap = true;
+    }
+    if (!mp.ended && mp.state === 'playing') stepPrediction(dt);
+  } else if (mp.pred) {
+    mp.pred.alive = false;
+  }
+  // 2) Build the interpolated/rendered scene with the predicted local flag and render.
   const scene = buildMpScene(now);
   renderer.stepFx(dt);
   renderer.render(scene, { attract: false }, dt);
@@ -2245,20 +2429,37 @@ function updateMp(dt) {
       mapCells: mp.mapCells,
       drawing: !!(selfScene && selfScene.alive && selfFlat && selfFlat.length > 0),
       capitalThreat: renderer ? renderer.capitalThreat : null,
+      longPlay: mp.longPlay, dominationShare: mp.dominationShare || 0.8,
     });
   }
   renderer.renderMinimap(R.minimap, scene, mp.selfId);
   if (!netClient || !netClient.connected) return;
-  if (paused || mp.ended || scene.state !== 'playing' || !selfScene || !selfScene.alive) { mp.inputAcc = 0; dashQueued = false; shieldQueued = false; return; }
+  if (paused || mp.ended || scene.state !== 'playing' || !selfScene || !selfScene.alive) {
+    mp.inputAcc = 0; dashQueued = false; shieldQueued = false; return;
+  }
+  // 3) Send direction-only input; local prediction already moves our flag on screen immediately.
   mp.inputAcc = (mp.inputAcc || 0) + dt;
   if (mp.inputAcc >= 0.022 || dashQueued || shieldQueued) {
+    const wantDash = dashQueued, wantShield = shieldQueued;
     const v = getMoveVector(worldToScreen(selfScene.x, selfScene.y));
-    // Direction-only continuous movement: keep the last direction once the player has moved.
     netClient.send({
       t: 'input',
       x: Math.round(v.x * 1000) / 1000, y: Math.round(v.y * 1000) / 1000,
-      dash: dashQueued, shield: shieldQueued,
+      dash: wantDash, shield: wantShield,
     });
+    // Predict the dash start locally when the latest snapshot says it should be legal.
+    if (wantDash && mp.pred && mp.pred.alive && authSelf && authSelf.alive) {
+      const canDash = (authSelf.dashCd || 0) <= 0.04 && (authSelf.dashTime || 0) <= 0 && (authSelf.energy || 0) >= TUNING.DASH_COST + 0.5;
+      if (canDash) {
+        let ddx = v.x, ddy = v.y;
+        const dm = Math.hypot(ddx, ddy);
+        if (dm < 0.2) { ddx = Math.cos(mp.pred.angle); ddy = Math.sin(mp.pred.angle); }
+        else { ddx /= dm; ddy /= dm; }
+        mp.pred.angle = Math.atan2(ddy, ddx);
+        mp.pred.dashTime = TUNING.DASH_TIME; mp.pred.dashDx = ddx; mp.pred.dashDy = ddy;
+        mp.pred.dashPredictAt = performance.now();
+      }
+    }
     dashQueued = false; shieldQueued = false; mp.inputAcc = 0;
   }
 }
@@ -2695,6 +2896,12 @@ function bindUi() {
     if (mp.room.hostId !== mp.selfId) { renderLobby(mp.room); return; }
     sfx.play('ui');
     netClient.send({ t: 'setBots', on: R.lobbyBots.checked });
+  });
+  on(R.lobbyLong, 'change', () => {
+    if (!netClient || !mp.room) return;
+    if (mp.room.hostId !== mp.selfId) { renderLobby(mp.room); return; }
+    sfx.play('ui');
+    netClient.send({ t: 'setLongPlay', on: R.lobbyLong.checked });
   });
   on(R.btnStartMatch, 'click', mpStartMatch);
   on(R.btnLeaveRoom, 'click', () => { sfx.play('back'); toMenu(); });
