@@ -147,6 +147,20 @@ function fmtShare(cells, total) {
   if (!total || !(cells > 0)) return '0%';
   return fmtPct((cells / total) * 100);
 }
+/* Format an improved percentage pair; add decimals only when the default rounding ties (never 38% → 38%). */
+function fmtPctPair(fromPct, toPct) {
+  const a0 = Math.max(0, Number(fromPct) || 0), b0 = Math.max(0, Number(toPct) || 0);
+  if (!(b0 > a0)) return [fmtPct(a0), fmtPct(b0)];
+  const hi = Math.max(a0, b0);
+  let digits = hi < 1 ? 2 : hi < 10 ? 1 : 0;
+  let a = a0.toFixed(digits) + '%', b = b0.toFixed(digits) + '%';
+  while (a === b && digits < 4) {
+    digits++;
+    a = a0.toFixed(digits) + '%';
+    b = b0.toFixed(digits) + '%';
+  }
+  return [a, b];
+}
 function loadProfile() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}') || {}; } catch (e) { p = {}; }
@@ -167,15 +181,13 @@ function loadProfile() {
   out.stats.bestEnergy = Math.max(0, Number(out.stats.bestEnergy) || 0);
   out.stats.bestLand = Math.max(0, Number(out.stats.bestLand) || 0);
   const rawRecords = p.countryRecords && typeof p.countryRecords === 'object' && !Array.isArray(p.countryRecords) ? p.countryRecords : null;
+  // Keep any per-country records that were already saved (including earlier migrated ones).
+  // Legacy aggregate stats stay untouched as their own general record; never attribute them
+  // to the currently selected country without evidence of where they were earned.
   if (rawRecords) {
     for (const cid of Object.keys(rawRecords)) {
       if (COUNTRY_MAP[cid]) out.countryRecords[cid] = normalizeCountryRecord(rawRecords[cid]);
     }
-  } else if (out.stats.matches || out.stats.wins || out.stats.best || out.stats.bestLand) {
-    // Migrate the old single aggregate record into the currently selected country (no invented data).
-    out.countryRecords[out.country] = normalizeCountryRecord({
-      matches: out.stats.matches, wins: out.stats.wins, best: out.stats.best, bestLand: out.stats.bestLand,
-    });
   }
   return out;
 }
@@ -275,10 +287,11 @@ function renderCountryRecord() {
 }
 
 function renderRecord() {
-  const s = ensureCountryRecord(profile.country);
-  setText(R.recWins, String(s.wins));
-  setText(R.recBest, s.best ? '#' + s.best : '—');
-  setText(R.recMatches, String(s.matches));
+  // Existing aggregate stats remain the independent overall record (not tied to any country).
+  const s = profile.stats;
+  setText(R.recWins, String(Math.max(0, Math.floor(Number(s.wins) || 0))));
+  setText(R.recBest, s.best ? '#' + Math.floor(Number(s.best) || 0) : '—');
+  setText(R.recMatches, String(Math.max(0, Math.floor(Number(s.matches) || 0))));
   renderCountryRecord();
 }
 
@@ -892,7 +905,10 @@ function recordRoundResult(d) {
   if (first) {
     notes.push({ key: 'recordFirst' });
   } else {
-    if (newBestShare && prev.bestShare > 0) notes.push({ key: 'recordShareImproved', from: fmtPct(prev.bestShare * 100), to: fmtPct(share * 100) });
+    if (newBestShare && prev.bestShare > 0) {
+      const pair = fmtPctPair(prev.bestShare * 100, share * 100);
+      notes.push({ key: 'recordShareImproved', from: pair[0], to: pair[1] });
+    }
     if (newBestLand && prev.bestLand > 0) notes.push({ key: 'recordLandImproved', from: prev.bestLand, to: peak });
     if (newBestPlace && prev.best > 0) notes.push({ key: 'recordPlaceImproved', from: '#' + prev.best, to: '#' + place });
     if (won && prev.wins === 0) notes.push({ key: 'recordFirstWin' });
@@ -978,8 +994,9 @@ function paintResult(d) {
   if (R.resultCompare) {
     if (ri) {
       const hasPrev = ri.prev.matches > 0;
+      const sharePair = hasPrev ? fmtPctPair((ri.prev.bestShare || 0) * 100, roundShare * 100) : null;
       const items = [
-        { label: t('compareShare'), cur: fmtPct(roundShare * 100), prev: hasPrev ? fmtPct((ri.prev.bestShare || 0) * 100) : '—', better: hasPrev && ri.newBestShare },
+        { label: t('compareShare'), cur: sharePair ? sharePair[1] : fmtPct(roundShare * 100), prev: sharePair ? sharePair[0] : '—', better: hasPrev && ri.newBestShare },
         { label: t('compareLand'), cur: String(roundPeak), prev: hasPrev ? String(ri.prev.bestLand) : '—', better: hasPrev && ri.newBestLand },
         { label: t('comparePlace'), cur: '#' + ri.place, prev: hasPrev && ri.prev.best ? '#' + ri.prev.best : '—', better: hasPrev && ri.newBestPlace },
       ];
@@ -1007,6 +1024,8 @@ function paintResult(d) {
     R.shareCardPlace.textContent = '#' + d.place;
     R.shareCardCountry.textContent = playerCountryName;
     R.shareCardShare.textContent = fmtPct(roundShare * 100);
+    R.shareCardShare.title = t('ownedLandShare');
+    R.shareCardShare.setAttribute('aria-label', t('ownedLandShare'));
     R.shareCardUrl.textContent = gameUrl();
     R.shareCard.setAttribute('aria-label', t('shareResult'));
     R.shareCard.title = t('shareResult');
@@ -1033,6 +1052,14 @@ function showResult(d) {
   setHidden(R.hud, true);
   paintResult(d);
   setHidden(R.screenResult, false);
+  // A new round always opens the result at the very top (title/victory or defeat visible).
+  const resetResultScroll = () => {
+    R.screenResult.scrollTop = 0;
+    const card = R.screenResult.querySelector('.result-card');
+    if (card) card.scrollTop = 0;
+  };
+  resetResultScroll();
+  requestAnimationFrame(resetResultScroll);
 }
 function hideResult() { setHidden(R.screenResult, true); resultCtx = null; }
 
