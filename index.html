@@ -217,6 +217,17 @@
             <span class="mode-arrow"><svg viewBox="0 0 24 24"><path d="M8.6 16.6L13.2 12 8.6 7.4 10 6l6 6-6 6z"/></svg></span>
           </button>
 
+          <button id="btn-shop" class="mode-card shop" type="button">
+            <span class="mode-icon">
+              <svg viewBox="0 0 24 24"><path d="M20 7h-2.2A3 3 0 0012 4.2 3 3 0 006.2 7H4a2 2 0 00-2 2v2h9V9H9.2a1 1 0 010-2H11v12H7v-5H4v5a2 2 0 002 2h12a2 2 0 002-2v-5h-3v5h-4V9h1.8a1 1 0 010 2H13v2h9V9a2 2 0 00-2-2z"/></svg>
+            </span>
+            <span class="mode-text">
+              <strong data-i18n="shopBtn">خزنة السكنات</strong>
+              <small data-i18n="shopBtnDesc">سكنات لشخصية العلم وصناديق مفاجآت — اكسب العملات من كل جولة.</small>
+            </span>
+            <span id="shop-balance" class="shop-balance">180</span>
+          </button>
+
           <button id="btn-share" class="share-link-btn" type="button" data-i18n-title="shareGame">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 100-6 3 3 0 00-3 3c0 .24.04.47.09.7L8.04 9.81A2.99 2.99 0 006 9a3 3 0 100 6c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 103.92-2.92z"/></svg>
             <span data-i18n="shareGame">شارك اللعبة</span>
@@ -230,7 +241,8 @@
           </div>
 
           <div class="menu-features">
-            <span class="feature-chip"><b>47</b> flags</span>
+            <span class="feature-chip"><b>197</b> flags</span>
+            <span class="feature-chip"><b>11</b> skins</span>
             <span class="feature-chip"><b>7</b> twists</span>
             <span class="feature-chip"><b>4</b> events</span>
             <span class="feature-chip"><b>4</b> difficulties</span>
@@ -268,6 +280,38 @@
         <span class="key-chip"><kbd>P</kbd> / <kbd>Esc</kbd> — Pause</span>
       </div>
       <button class="btn btn-primary btn-wide" data-close="modal-howto" data-i18n="gotIt">فهمت</button>
+    </div>
+  </div>
+
+  <!-- ===================== SKIN VAULT & CRATES MODAL ===================== -->
+  <div id="modal-shop" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass-strong shop-card">
+      <button class="modal-close icon-btn" data-close="modal-shop" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M18.3 5.7L12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+      </button>
+      <div class="shop-head">
+        <div class="shop-head-text">
+          <span class="cup-kicker" data-i18n="shopKicker">متجر السكنات</span>
+          <h2 class="modal-title" data-i18n="shopTitle">خزنة السكنات</h2>
+          <p class="shop-sub" data-i18n="shopSub">بدّل شكل شخصية العلم وافتح صناديق للفوز بسكنات جديدة. كل شيء شكلي فقط ولا يؤثر على اللعب.</p>
+        </div>
+        <div class="shop-wallet">
+          <span class="shop-coin-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 3a7 7 0 110 14 7 7 0 010-14zm0 4a3 3 0 100 6 3 3 0 000-6z"/></svg></span>
+          <div>
+            <small data-i18n="shopWalletLabel">رصيد العملات</small>
+            <b id="shop-coins">0</b>
+          </div>
+        </div>
+      </div>
+      <div id="shop-result" class="shop-result hidden" role="status"></div>
+      <div class="shop-section-head">
+        <h3 class="shop-section-title" data-i18n="shopSkinsTitle">سكناتك</h3>
+        <span id="shop-stats" class="shop-stats"></span>
+      </div>
+      <div id="shop-skin-grid" class="skin-grid"></div>
+      <h3 class="shop-section-title boxes" data-i18n="shopBoxesTitle">صناديق المفاجآت</h3>
+      <div id="shop-box-row" class="box-row"></div>
+      <p class="shop-note" data-i18n="shopNote">المكرر يتحول إلى عملات، والصندوق الذهبي يضمن سكنًا جديدًا ما دامت هناك سكنات مقفلة متاحة له.</p>
     </div>
   </div>
 

@@ -12,11 +12,22 @@
  * (solo rounds, attract mode) and in Node.js (authoritative multiplayer server).
  */
 
+/* All 197 flags (193 UN members + Vatican, Palestine, Taiwan, Kosovo); shared with the server
+ * so multiplayer accepts every country in the picker. */
 export const COUNTRY_IDS = [
-  'sy', 'sa', 'eg', 'ae', 'qa', 'kw', 'jo', 'lb', 'iq', 'om', 'ma', 'dz', 'tn',
-  'tr', 'de', 'fr', 'it', 'es', 'pt', 'gb', 'nl', 'ch', 'at', 'pl', 'ro', 'gr', 'ua', 'ru',
-  'se', 'no', 'dk', 'fi', 'us', 'ca', 'br', 'mx', 'ar',
-  'jp', 'kr', 'cn', 'in', 'pk', 'id', 'ng', 'ke', 'za', 'au',
+  'sy', 'il', 'sa', 'eg', 'ae', 'qa', 'kw', 'jo', 'lb', 'iq', 'om', 'ma', 'dz', 'tn', 'tr', 'de',
+  'fr', 'it', 'es', 'pt', 'gb', 'nl', 'ch', 'at', 'pl', 'ro', 'gr', 'ua', 'ru', 'se', 'no', 'dk',
+  'fi', 'us', 'ca', 'br', 'mx', 'ar', 'jp', 'kr', 'cn', 'in', 'pk', 'id', 'ng', 'ke', 'za', 'au',
+  'af', 'al', 'ad', 'ao', 'ag', 'am', 'az', 'bs', 'bh', 'bd', 'bb', 'by', 'be', 'bz', 'bj', 'bt',
+  'bo', 'ba', 'bw', 'bn', 'bg', 'bf', 'bi', 'kh', 'cm', 'cv', 'cf', 'td', 'cl', 'co', 'km', 'cg',
+  'cr', 'hr', 'cu', 'cy', 'cz', 'dj', 'dm', 'do', 'cd', 'ec', 'sv', 'gq', 'er', 'ee', 'sz', 'et',
+  'fj', 'ga', 'gm', 'ge', 'gh', 'gd', 'gt', 'gn', 'gw', 'gy', 'ht', 'hn', 'hu', 'is', 'ir', 'ie',
+  'ci', 'jm', 'kz', 'ki', 'xk', 'kg', 'la', 'lv', 'ls', 'lr', 'ly', 'li', 'lt', 'lu', 'mg', 'mw',
+  'my', 'mv', 'ml', 'mt', 'mh', 'mr', 'mu', 'fm', 'md', 'mc', 'mn', 'me', 'mz', 'mm', 'na', 'nr',
+  'np', 'nz', 'ni', 'ne', 'kp', 'mk', 'pw', 'ps', 'pa', 'pg', 'py', 'pe', 'ph', 'rw', 'kn', 'lc',
+  'vc', 'ws', 'sm', 'st', 'sn', 'rs', 'sc', 'sl', 'sg', 'sk', 'si', 'sb', 'so', 'ss', 'lk', 'sd',
+  'sr', 'tw', 'tj', 'tz', 'th', 'tl', 'tg', 'to', 'tt', 'tm', 'tv', 'ug', 'uy', 'uz', 'vu', 'va',
+  've', 'vn', 'ye', 'zm', 'zw',
 ];
 
 export const BOT_NAMES = [
@@ -34,13 +45,13 @@ export const TUNING = {
   DASH_COST: 12,
   DASH_CD: 1.3,
   DASH_TIME: 0.3,
-  DASH_IMPULSE: 520,
+  DASH_IMPULSE: 560,
   SHIELD_COST: 20,
   SHIELD_CD: 4.5,
   SHIELD_TIME: 2.8,
-  SPEED: 195,
-  STEER: 28, // max turn rate (rad/s): tight, responsive turns at constant speed without snapping
-  TURN_SMOOTH: 34, // steering response toward the requested direction (near-instant, still damped)
+  SPEED: 222, // slightly faster base movement for a livelier pace (same law for humans and bots)
+  STEER: 30, // max turn rate (rad/s): tight, responsive turns at constant speed without snapping
+  TURN_SMOOTH: 36, // steering response toward the requested direction (near-instant, still damped)
   PLAYER_R: 13,
   TRAIL_STEP: 8,
   TRAIL_WIDTH: 9,

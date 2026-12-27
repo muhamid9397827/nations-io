@@ -309,6 +309,8 @@ export class Renderer {
     this._leadX = 0; this._leadY = 0;
     this.trailCritical = false;
     this.trailThreat = null;
+    // Active cosmetic skin for the local player's flag-bearer (purely visual).
+    this.localSkin = null;
     // Tiny sampled minimap image (≈200 px for the 800-cell grid), rebuilt only when ownership changes.
     this._mmRes = Math.min(200, GN);
     this._mmFactor = Math.ceil(GN / this._mmRes);
@@ -354,6 +356,7 @@ export class Renderer {
     if (snap) this.cam.snap = true;
   }
 
+  setLocalSkin(skin) { this.localSkin = skin && skin.id ? skin : null; }
   shake(amount) { this.shakeAmp = Math.min(22, Math.max(this.shakeAmp, amount)); }
   flash(color, alpha) { this.flashColor = color; this.flashAlpha = Math.max(this.flashAlpha, alpha); }
 
@@ -1312,21 +1315,21 @@ export class Renderer {
     }
     const local = self && self.alive ? self : null;
     target = local || leader() || { x: 0, y: 0 };
-    // Base field of view is ~20% wider on every screen; portrait phones get a fair floor.
-    let base = clamp(Math.min(W, H) / 940, 0.5, 0.98);
-    if (W / H > 1.9) base *= 0.96; // ultrawide: a touch more horizontal context
+    // Closer, more readable field of view: zoomed in ~20-25% versus the old very wide camera.
+    let base = clamp(Math.min(W, H) / 780, 0.62, 1.15);
+    if (W / H > 2.0) base *= 0.95; // ultrawide: a touch more horizontal context
     // Gradually widen a little as the player's country grows (capped so it stays fair).
     const owned = Math.max(0, Number(target.cells) || 0);
-    const sizeWiden = clamp(1 - Math.log10(Math.max(1, owned / 256)) * 0.055, 0.84, 1);
+    const sizeWiden = clamp(1 - Math.log10(Math.max(1, owned / 256)) * 0.045, 0.88, 1);
     // Late round stays readable and tense without abrupt jumps.
     const ringT = clamp((9000 - R) / Math.max(1, 9000 - 2200), 0, 1);
-    const zoom = clamp(base * sizeWiden * (1 - 0.06 * ringT), 0.38, 1.15);
+    const zoom = clamp(base * sizeWiden * (1 - 0.05 * ringT), 0.5, 1.3);
     // Show slightly more space ahead in the direction of travel.
     let leadX = 0, leadY = 0;
     if (local) {
       const sp = Math.hypot(local.vx || 0, local.vy || 0);
       if (sp > 20) {
-        const lead = Math.min(58, 20 + sp * 0.11);
+        const lead = Math.min(48, 16 + sp * 0.095);
         leadX = (local.vx / sp) * lead;
         leadY = (local.vy / sp) * lead;
       }
@@ -1615,6 +1618,10 @@ export class Renderer {
       if (!flat && !pts) continue;
       const col = countryColor(p.country);
       const isSelf = !attract && String(p.id) === String(scene.selfId);
+      const skin = isSelf ? this.localSkin : null;
+      const skinGlow = skin
+        ? (skin.rainbow ? 'hsl(' + ((t * 90) % 360).toFixed(0) + ', 92%, 70%)' : skin.trailGlow)
+        : col;
       const nPts = flat ? (flat.length >> 1) : pts.length;
       if (!nPts) continue;
       const pxAt = (i) => (flat ? flat[i * 2] : pts[i].x);
@@ -1643,8 +1650,8 @@ export class Renderer {
       tracePath();
       // Soft outer glow.
       ctx.save();
-      ctx.globalAlpha = (isSelf ? 0.34 : 0.22) + (alert > 0.4 ? 0.12 * alertPulse : 0);
-      ctx.strokeStyle = alert > 0.4 ? (critNow ? '#ff6b7f' : '#ffc95c') : col;
+      ctx.globalAlpha = (isSelf ? 0.34 : 0.22) + (alert > 0.4 ? 0.12 * alertPulse : 0) + (skin ? 0.06 : 0);
+      ctx.strokeStyle = alert > 0.4 ? (critNow ? '#ff6b7f' : '#ffc95c') : skinGlow;
       ctx.lineWidth = (14 + (isSelf ? 3 : 0)) * z;
       ctx.stroke();
       ctx.restore();
@@ -1665,10 +1672,13 @@ export class Renderer {
         ctx.stroke();
         ctx.restore();
       }
-      // Bright inner core.
-      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      // Bright inner core (skin-tinted for the local player).
+      ctx.save();
+      if (skin) { ctx.strokeStyle = skin.trail; ctx.globalAlpha = 0.72; }
+      else ctx.strokeStyle = 'rgba(255,255,255,0.5)';
       ctx.lineWidth = 2.2 * z;
       ctx.stroke();
+      ctx.restore();
       // Moving shimmer travelling toward the character (subtle; skipped on low-end devices).
       if (!this.lowFx) {
         ctx.save();
@@ -1676,7 +1686,7 @@ export class Renderer {
         ctx.lineDashOffset = -t * 92 * z - (isSelf ? 0 : 17);
         ctx.strokeStyle = alert > 0.42
           ? 'rgba(255, 246, 222, ' + (0.5 + 0.35 * alertPulse).toFixed(3) + ')'
-          : (isSelf ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.34)');
+          : (skin ? skin.trail : (isSelf ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.34)'));
         ctx.lineWidth = (isSelf ? 2.6 : 2) * z;
         ctx.stroke();
         ctx.restore();
@@ -1828,22 +1838,24 @@ export class Renderer {
     for (const p of alive) {
       if (p.dashTime > 0.02) {
         const img = FLAG_IMAGES[p.country] || FLAG_IMAGES.sy;
-        const w = 58, h = 38;
-        for (let k = 1; k <= 4; k++) {
-          const back = k * (16 + p.dashTime * 46);
+        const w = 31, h = 20.7;
+        for (let k = 1; k <= (this.lowFx ? 2 : 4); k++) {
+          const back = k * (15 + p.dashTime * 46);
           const px = p.x - p.dashDx * back, py = p.y - p.dashDy * back;
           if (!inView(px, py)) continue;
           ctx.save();
-          ctx.globalAlpha = 0.2 * (1 - k / 5) * clamp(p.dashTime / 0.2, 0.3, 1);
-          const X = w2sX(px), Y = w2sY(py);
-          ctx.drawImage(img, X - w * z / 2, Y - h * z / 2, w * z, h * z);
+          ctx.globalAlpha = 0.22 * (1 - k / 5) * clamp(p.dashTime / 0.2, 0.3, 1);
+          const X = w2sX(px), Y = w2sY(py) - 8 * z;
+          if (flagSourceSize(img)) ctx.drawImage(img, X - w * z / 2, Y - h * z / 2, w * z, h * z);
           ctx.restore();
         }
       }
     }
 
     /* -------------------------------------------------------- flag heads */
-    // Heads: rivals first, the local player's flag always drawn last (on top) and clearly larger.
+    // Flag-bearer characters: rivals first, the local player always drawn last on top. Each
+    // character is a round country-flag badge (skinned for the local player) carrying a full
+    // waving national flag on a small pole, so every rival's country is obvious at a glance.
     const labels = [];
     const headOrder = attract ? alive : alive.slice().sort((a, b) => {
       const sa = String(a.id) === String(scene.selfId) ? 1 : 0;
@@ -1859,16 +1871,23 @@ export class Renderer {
     const auraZ = Math.max(0.72, z);
     if (!this._leanMap) this._leanMap = new Map();
     for (const p of headOrder) {
-      const X = w2sX(p.x), Y = w2sY(p.y);
       const local = !attract && String(p.id) === String(scene.selfId);
-      const flagScale = local ? Math.max(0.96, z * 1.22) : Math.max(0.8, z * 1.04);
-      const w = 58 * flagScale, h = Math.max(19, 38 * flagScale);
-      if (X < -w * 2 || X > W + w * 2 || Y < -h * 2 || Y > H + h * 2) continue;
+      const skin = local ? this.localSkin : null;
+      const flagScale = local ? Math.max(0.94, z * 1.08) : Math.max(0.8, z * 0.99);
+      const X = w2sX(p.x), Y = w2sY(p.y);
       const img = FLAG_IMAGES[p.country] || FLAG_IMAGES.sy;
+      const dims = flagSourceSize(img);
+      const aspect = dims && dims.h > 0 ? clamp(dims.w / dims.h, 1.15, 1.8) : 1.5;
+      const badgeR = 17.4 * flagScale * (local ? 1.06 : 1);
+      const fw = 32 * flagScale, fh = fw / aspect;
+      const poleH = badgeR * 2.56 + Math.max(0, fh - 20.7 * flagScale) * 0.5;
+      const poleX = X + badgeR * 0.84;
+      const topOff = poleH + 2 * flagScale;
+      if (X < -100 * flagScale || X > W + 140 * flagScale || Y < -130 * flagScale || Y > H + 100 * flagScale) continue;
       const col = countryColor(p.country);
+      const rgb = countryRgb(p.country);
       const pid = String(p.id);
-      // Lean into turns: smooth the heading's angular velocity so quick direction changes tilt the
-      // flag briefly and settle again, with a tiny idle flutter on top.
+      // Lean into turns: smooth the heading's angular velocity so direction changes tilt the flag.
       const ang = Number.isFinite(p.angle) ? p.angle : 0;
       let prevA = this._anglePrev.get(pid);
       if (prevA == null) prevA = ang;
@@ -1876,29 +1895,33 @@ export class Renderer {
       while (da > Math.PI) da -= TAU;
       while (da < -Math.PI) da += TAU;
       this._anglePrev.set(pid, ang);
-      if (this._anglePrev.size > 64) this._anglePrev.clear();
+      if (this._anglePrev.size > 96) this._anglePrev.clear();
       const turnRate = (dt > 0.001 && dt < 0.2) ? clamp(da / dt, -10, 10) : 0;
       const prevLean = this._leanMap.get(pid) || 0;
-      const leanTarget = clamp(turnRate * 0.045, -0.2, 0.2);
+      const leanTarget = clamp(turnRate * 0.042, -0.2, 0.2);
       const tiltLean = prevLean + (leanTarget - prevLean) * (1 - Math.exp(-13 * Math.max(0.001, Math.min(dt, 0.05))));
       this._leanMap.set(pid, tiltLean);
-      if (this._leanMap.size > 64) this._leanMap.clear();
+      if (this._leanMap.size > 96) this._leanMap.clear();
       const speedNow = Math.hypot(p.vx || 0, p.vy || 0);
-      const wob = Math.sin(t * (2.4 + Math.min(2, speedNow / 260)) + (p.x + p.y) * 0.012) * 0.028;
+      const wob = Math.sin(t * (2.5 + Math.min(2, speedNow / 280)) + (p.x + p.y) * 0.012) * 0.03;
       const tilt = tiltLean + wob;
 
-      // Local player marker: lighter halo, crisp ring and a small heading chevron (no heavy glow).
+      // Local player: light halo, crisp skin ring and heading chevron (never heavy glow).
       if (local) {
-        const br = (32 + 2.4 * Math.sin(t * 4.2)) * auraZ;
+        const ringCol = skin ? skin.frameA : '#d7fcff';
+        const ring2 = skin && skin.rainbow ? 'hsl(' + ((t * 80 + 120) % 360).toFixed(0) + ', 92%, 72%)' : (skin ? skin.frameB : '#7df3ff');
+        const br = badgeR + 11.5 * auraZ + 1.6 * Math.sin(t * 4.2);
         ctx.save();
-        const halo = ctx.createRadialGradient(X, Y, br * 0.5, X, Y, br * 1.5);
-        halo.addColorStop(0, 'rgba(150, 244, 255, 0.16)');
-        halo.addColorStop(0.62, 'rgba(150, 244, 255, 0.07)');
+        const halo = ctx.createRadialGradient(X, Y, badgeR * 0.7, X, Y, br + 16 * auraZ);
+        halo.addColorStop(0, skin ? skin.glow : 'rgba(150, 244, 255, 0.55)');
+        halo.addColorStop(0.4, 'rgba(150, 244, 255, 0.14)');
         halo.addColorStop(1, 'rgba(150, 244, 255, 0)');
-        ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(X, Y, br * 1.5, 0, TAU); ctx.fill();
-        ctx.strokeStyle = 'rgba(215, 252, 255, 0.94)'; ctx.lineWidth = Math.max(1.8, 2.3 * auraZ);
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(X, Y, br + 16 * auraZ, 0, TAU); ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = ringCol; ctx.lineWidth = Math.max(1.8, 2.3 * auraZ);
         ctx.beginPath(); ctx.arc(X, Y, br, 0, TAU); ctx.stroke();
-        ctx.strokeStyle = 'rgba(125, 243, 255, 0.62)'; ctx.lineWidth = Math.max(1.2, 1.7 * auraZ);
+        ctx.strokeStyle = ring2; ctx.lineWidth = Math.max(1.2, 1.7 * auraZ);
         ctx.setLineDash([6 * auraZ, 9 * auraZ]); ctx.lineDashOffset = -t * 26 * auraZ;
         ctx.beginPath(); ctx.arc(X, Y, br + 6.5 * auraZ, 0, TAU); ctx.stroke();
         ctx.setLineDash([]);
@@ -1906,116 +1929,125 @@ export class Renderer {
         ctx.translate(X + Math.cos(ang) * (br + 6.5 * auraZ), Y + Math.sin(ang) * (br + 6.5 * auraZ));
         ctx.rotate(ang);
         const cs = 5.2 * auraZ;
-        ctx.fillStyle = '#eafdff';
+        ctx.fillStyle = ringCol;
         ctx.beginPath(); ctx.moveTo(cs, 0); ctx.lineTo(-cs * 0.7, -cs * 0.78); ctx.lineTo(-cs * 0.25, 0); ctx.lineTo(-cs * 0.7, cs * 0.78); ctx.closePath(); ctx.fill();
         ctx.restore();
       }
 
-      // Soft elevation shadow beneath the flag (drawn as a blurred ellipse, never a hard disc).
+      // Soft elevation shadow beneath the character (never a hard disc).
       {
-        const shR = w * 0.46, shY = Y + h * 0.5 + 5 * z;
+        const shR = badgeR * 1.95, shY = Y + badgeR * 0.98;
         const sg = ctx.createRadialGradient(X, shY, 0, X, shY, shR);
-        sg.addColorStop(0, local ? 'rgba(0,0,0,0.42)' : 'rgba(0,0,0,0.34)');
-        sg.addColorStop(0.62, 'rgba(0,0,0,0.18)');
+        sg.addColorStop(0, local ? 'rgba(0,0,0,0.46)' : 'rgba(0,0,0,0.38)');
+        sg.addColorStop(0.55, 'rgba(0,0,0,0.2)');
         sg.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.save();
-        ctx.translate(X, shY);
-        ctx.scale(1, 0.34);
-        ctx.translate(-X, -shY);
-        ctx.fillStyle = sg;
-        ctx.beginPath(); ctx.arc(X, shY, shR, 0, TAU); ctx.fill();
+        ctx.translate(X, shY); ctx.scale(1, 0.4); ctx.translate(-X, -shY);
+        ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(X, shY, shR, 0, TAU); ctx.fill();
         ctx.restore();
       }
 
-      // Flexible flag: slight per-slice flutter that grows with speed/dash while the image stays crisp.
+      // Round country-flag badge (the character body) with skin frame for the local player.
+      const frameA = skin ? skin.frameA : hexA(col, 0.95);
+      const frameB = skin ? skin.frameB : 'rgba(255,255,255,0.55)';
       ctx.save();
       ctx.translate(X, Y);
-      ctx.rotate(tilt);
+      const bodyGrad = ctx.createRadialGradient(0, -badgeR * 0.35, badgeR * 0.15, 0, badgeR * 0.2, badgeR * 1.15);
+      bodyGrad.addColorStop(0, skin ? skin.bgA : rgbCss(mixRgb(rgb, [10, 18, 34], 0.3)));
+      bodyGrad.addColorStop(1, skin ? skin.bgB : 'rgba(5, 11, 24, 0.96)');
+      ctx.beginPath(); ctx.arc(0, 0, badgeR, 0, TAU);
+      ctx.fillStyle = bodyGrad; ctx.fill();
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)'; ctx.shadowBlur = 10 * z; ctx.shadowOffsetY = 5 * z;
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * flagScale));
-      ctx.fillStyle = 'rgba(3, 7, 15, 0.85)'; ctx.fill();
-      ctx.restore();
-      ctx.save();
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * flagScale));
-      ctx.clip();
-      const slices = 4, sw = w / slices;
-      const flutter = 0.5 + Math.min(1, speedNow / 240);
-      for (let k = 0; k < slices; k++) {
-        const u = (k + 0.5) / slices - 0.5;
-        const dy = Math.sin(t * 5.2 + p.x * 0.01 + k * 0.9) * h * 0.028 * flutter * (0.4 + Math.abs(u)) + (p.dashTime > 0 ? h * 0.035 : 0);
-        const dx = Math.cos(t * 3.6 + k * 1.1 + p.y * 0.008) * w * 0.012 * flutter * u;
-        ctx.drawImage(img, k * (img.width / slices), 0, img.width / slices, img.height, -w / 2 + k * sw + dx - 0.6, -h / 2 + dy, sw + 1.2, h);
-      }
-      const gloss = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
-      gloss.addColorStop(0, 'rgba(255,255,255,0.16)'); gloss.addColorStop(0.35, 'rgba(255,255,255,0.01)'); gloss.addColorStop(1, 'rgba(0,0,0,0.22)');
-      ctx.fillStyle = gloss; ctx.fillRect(-w / 2, -h / 2, w, h);
+      ctx.beginPath(); ctx.arc(0, 0, Math.max(1, badgeR - 2.4 * flagScale), 0, TAU); ctx.clip();
+      // Full country flag inside the badge (kept at its natural proportions, never cropped).
+      const mw = badgeR * (aspect < 1.45 ? 1.32 : 1.4), mh = mw / aspect;
+      ctx.fillStyle = 'rgba(4, 9, 18, 0.55)';
+      ctx.fillRect(-mw / 2 - 1.5, -mh / 2 - 1.5, mw + 3, mh + 3);
+      if (img && img.complete !== false) ctx.drawImage(img, -mw / 2, -mh / 2, mw, mh);
+      const sheen = ctx.createLinearGradient(0, -badgeR, 0, badgeR);
+      sheen.addColorStop(0, 'rgba(255,255,255,0.22)'); sheen.addColorStop(0.45, 'rgba(255,255,255,0)'); sheen.addColorStop(1, 'rgba(0,0,0,0.26)');
+      ctx.fillStyle = sheen; ctx.fillRect(-badgeR, -badgeR, badgeR * 2, badgeR * 2);
       if (p.hitFlash > 0) {
         ctx.fillStyle = 'rgba(255, 90, 110, ' + clamp(p.hitFlash * 1.8, 0, 0.65).toFixed(3) + ')';
-        ctx.fillRect(-w / 2, -h / 2, w, h);
+        ctx.beginPath(); ctx.arc(0, 0, badgeR, 0, TAU); ctx.fill();
       }
       ctx.restore();
-      roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.max(4, 8 * flagScale));
-      ctx.strokeStyle = local ? '#b9f7ff' : 'rgba(255, 255, 255, 0.78)';
-      ctx.lineWidth = local ? Math.max(2, 2.7 * flagScale) : Math.max(1.3, 1.6 * flagScale);
-      ctx.stroke();
-      // Subtle country-colour underline keeps rival flags distinguishable without extra glow.
-      if (!local) {
-        ctx.strokeStyle = hexA(col, 0.85); ctx.lineWidth = Math.max(1.2, 2 * flagScale);
-        ctx.beginPath(); ctx.moveTo(-w * 0.36, h / 2 + 2.4 * flagScale); ctx.lineTo(w * 0.36, h / 2 + 2.4 * flagScale); ctx.stroke();
+      // Outer + inner frame rings.
+      const frameCol = skin && skin.rainbow ? 'hsl(' + ((t * 80) % 360).toFixed(0) + ', 92%, 72%)' : frameA;
+      ctx.strokeStyle = frameCol;
+      ctx.lineWidth = Math.max(2, (local ? 3.1 : 2.3) * flagScale);
+      ctx.beginPath(); ctx.arc(0, 0, badgeR, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = frameB;
+      ctx.lineWidth = Math.max(1, 1.4 * flagScale);
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.arc(0, 0, badgeR - 3.4 * flagScale, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (local) {
+        ctx.fillStyle = frameB;
+        for (let q = 0; q < 4; q++) {
+          const qa = Math.PI / 4 + q * Math.PI / 2;
+          ctx.beginPath(); ctx.arc(Math.cos(qa) * badgeR * 0.985, Math.sin(qa) * badgeR * 0.985, Math.max(1.2, 1.8 * flagScale), 0, TAU); ctx.fill();
+        }
       }
       ctx.restore();
 
-      // Small golden crown above the current leader's flag.
-      if (!attract && leaderP && p === leaderP) {
-        const cScale = Math.max(0.72, z);
-        const cy = Y - h / 2 - 11 * cScale;
-        const cw = Math.max(15, 20 * cScale);
-        ctx.save();
-        ctx.translate(X, cy);
-        ctx.fillStyle = '#ffd166'; ctx.strokeStyle = 'rgba(45, 25, 0, 0.65)'; ctx.lineWidth = 1.1;
-        ctx.shadowColor = 'rgba(255, 190, 60, 0.7)'; ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.moveTo(-cw * 0.5, cw * 0.32); ctx.lineTo(-cw * 0.56, -cw * 0.2); ctx.lineTo(-cw * 0.22, cw * 0.04);
-        ctx.lineTo(0, -cw * 0.34); ctx.lineTo(cw * 0.22, cw * 0.04); ctx.lineTo(cw * 0.56, -cw * 0.2);
-        ctx.lineTo(cw * 0.5, cw * 0.32); ctx.closePath(); ctx.fill(); ctx.stroke();
-        ctx.restore();
+      // Full waving national flag on a pole rising from the badge (leans slightly with turns).
+      ctx.save();
+      ctx.translate(poleX, Y + badgeR * 0.16);
+      ctx.rotate(tilt * 0.6);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(4, 8, 16, 0.55)'; ctx.lineWidth = Math.max(3, 4.2 * flagScale);
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -poleH); ctx.stroke();
+      ctx.strokeStyle = skin && skin.crowned ? '#ffe08a' : '#eef6ff'; ctx.lineWidth = Math.max(1.6, 2.1 * flagScale);
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -poleH); ctx.stroke();
+      ctx.fillStyle = skin && skin.crowned ? '#ffe08a' : frameA;
+      ctx.beginPath(); ctx.arc(0, -poleH, Math.max(2.1, 2.8 * flagScale), 0, TAU); ctx.fill();
+      const fx = 2.2 * flagScale, fy = -poleH + 3.6 * flagScale;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.42)'; ctx.shadowBlur = 7 * flagScale; ctx.shadowOffsetY = 3 * flagScale;
+      roundRectPath(ctx, fx - 1, fy - 1, fw + 2, fh + 2, 3.2 * flagScale);
+      ctx.fillStyle = 'rgba(4, 9, 18, 0.82)'; ctx.fill();
+      ctx.restore();
+      const waved = this._drawWavingFlag(ctx, img, fx, fy, fw, fh, t, p.x * 0.012 + p.y * 0.007 + (Number(p.idx) || 0) * 1.7, 1);
+      if (!waved) {
+        ctx.fillStyle = hexA(col, 0.85);
+        roundRectPath(ctx, fx, fy, fw, fh, 2.5 * flagScale); ctx.fill();
+        if (img && img.complete !== false) ctx.drawImage(img, fx, fy, fw, fh);
       }
-      // Rivalry target marker (small pulsing diamond above the marked rival).
+      roundRectPath(ctx, fx - 0.6, fy - 0.6, fw + 1.2, fh + 1.2, 3.2 * flagScale);
+      ctx.strokeStyle = local ? hexA(col, 0.95) : 'rgba(255,255,255,0.72)';
+      ctx.lineWidth = Math.max(1.1, 1.5 * flagScale);
+      ctx.stroke();
+      ctx.restore();
+
+      // Rivalry target marker beside the flag bearer (kept clear of the name pill above).
       if (rivTargetId && String(p.id) === rivTargetId) {
         const mScale = Math.max(0.72, z);
         const pulse = 0.6 + 0.4 * Math.sin(t * 7);
-        const my = Y - h / 2 - 15 * mScale - (p === leaderP ? 11 * mScale : 0);
         ctx.save();
-        ctx.translate(X, my);
+        ctx.translate(X - badgeR * 1.75, Y - badgeR * 1.1);
         ctx.rotate(t * 0.8);
-        ctx.strokeStyle = `rgba(255, 209, 102, ${0.75 + 0.25 * pulse})`;
+        ctx.strokeStyle = 'rgba(255, 209, 102, ' + (0.75 + 0.25 * pulse).toFixed(3) + ')';
         ctx.lineWidth = Math.max(1.6, 2.2 * mScale);
         ctx.beginPath(); ctx.moveTo(0, -7); ctx.lineTo(7, 0); ctx.lineTo(0, 7); ctx.lineTo(-7, 0); ctx.closePath(); ctx.stroke();
-        ctx.fillStyle = `rgba(255, 107, 129, ${0.5 + 0.4 * pulse})`;
+        ctx.fillStyle = 'rgba(255, 107, 129, ' + (0.5 + 0.4 * pulse).toFixed(3) + ')';
         ctx.beginPath(); ctx.arc(0, 0, 2.6, 0, TAU); ctx.fill();
         ctx.restore();
       }
-
-      // Owner colour pip under the flag
-      ctx.save();
-      ctx.fillStyle = col;
-      ctx.beginPath(); ctx.arc(X, Y + h * 0.5 + 2 * z, Math.max(2, 3.2 * auraZ), 0, TAU); ctx.fill();
-      ctx.restore();
 
       if (p.overdrive > 0) {
         ctx.save();
         ctx.strokeStyle = 'rgba(255, 159, 67, 0.8)'; ctx.lineWidth = Math.max(1.5, 2.2 * auraZ);
         for (let k = 0; k < 3; k++) {
           const a0 = t * 2.4 + k * (TAU / 3);
-          ctx.beginPath(); ctx.arc(X, Y, 42 * auraZ, a0, a0 + 1.15); ctx.stroke();
+          ctx.beginPath(); ctx.arc(X, Y, badgeR + 17 * auraZ, a0, a0 + 1.15); ctx.stroke();
         }
         ctx.restore();
       }
       if (p.shield > 0 || p.aegis > 0) {
         const gold = p.aegis > 0;
         const shCol = gold ? '#ffd166' : '#63e9ff';
-        const rr = (42 + Math.sin(t * 6 + p.x) * 2) * auraZ;
+        const rr = badgeR + 20 * auraZ + Math.sin(t * 6 + p.x) * 2;
         ctx.save();
         const sg = ctx.createRadialGradient(X, Y, rr * 0.55, X, Y, rr);
         sg.addColorStop(0, hexA(shCol, 0.02)); sg.addColorStop(0.82, hexA(shCol, 0.13)); sg.addColorStop(1, hexA(shCol, 0.32));
@@ -2032,7 +2064,7 @@ export class Renderer {
         ctx.restore();
       }
 
-      if (!attract) labels.push({ p, X, Y, local, halfH: h / 2, shielded: p.shield > 0 || p.aegis > 0 });
+      if (!attract) labels.push({ p, X, Y, local, topOff, shielded: p.shield > 0 || p.aegis > 0, leader: leaderP === p });
     }
 
     /* ------------------------------------------------------------- particles */
@@ -2084,24 +2116,39 @@ export class Renderer {
         const name = String(p.name || '');
         const fs = lb.local ? 12.5 : 10.5;
         const ratio = clamp((p.energy || 0) / 180, 0, 1);
-        ctx.font = `${lb.local ? 800 : 600} ${fs}px "Segoe UI", Tahoma, Arial, sans-serif`;
+        ctx.font = (lb.local ? '800 ' : '600 ') + fs + 'px "Segoe UI", Tahoma, Arial, sans-serif';
         const tw = ctx.measureText(name).width;
-        const pillW = tw + (lb.local ? 22 : 14), pillH = lb.local ? 22 : 18;
-        const topY = lb.Y - lb.halfH - (lb.shielded ? 18 * z : 0) - pillH - 8 - (lb.local ? 0 : 4);
+        const crownW = lb.leader ? 13 : 0;
+        const pillW = tw + crownW + (lb.local ? 22 : 14), pillH = lb.local ? 22 : 18;
+        const topY = lb.Y - (lb.topOff || 44) - (lb.shielded ? 18 * z : 0) - pillH - 8;
         const px = lb.X - pillW / 2;
         ctx.save();
         // Rivals: light, quiet labels. Local player: one crisp, bright pill that always reads first.
-        ctx.globalAlpha = lb.local ? 0.96 : 0.82;
+        ctx.globalAlpha = lb.local ? 0.96 : 0.84;
         roundRectPath(ctx, px, topY, pillW, pillH, pillH / 2);
-        ctx.fillStyle = lb.local ? 'rgba(6, 25, 42, 0.86)' : 'rgba(5, 11, 24, 0.46)';
+        ctx.fillStyle = lb.local ? 'rgba(6, 25, 42, 0.86)' : 'rgba(5, 11, 24, 0.5)';
         ctx.fill();
         if (lb.local) {
           ctx.strokeStyle = 'rgba(125, 243, 255, 0.72)';
           ctx.lineWidth = 1.2; ctx.stroke();
         }
+        let tx = px + (lb.local ? 11 : 7);
+        // Small golden crown inside the pill marks the current round leader.
+        if (lb.leader) {
+          const cw = 10;
+          ctx.save();
+          ctx.translate(tx + cw / 2, topY + pillH / 2);
+          ctx.fillStyle = '#ffd166'; ctx.strokeStyle = 'rgba(45, 25, 0, 0.65)'; ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(-cw * 0.5, cw * 0.32); ctx.lineTo(-cw * 0.56, -cw * 0.2); ctx.lineTo(-cw * 0.22, cw * 0.04);
+          ctx.lineTo(0, -cw * 0.34); ctx.lineTo(cw * 0.22, cw * 0.04); ctx.lineTo(cw * 0.56, -cw * 0.2);
+          ctx.lineTo(cw * 0.5, cw * 0.32); ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.restore();
+          tx += crownW;
+        }
         ctx.fillStyle = lb.local ? '#dcfbff' : 'rgba(232, 241, 255, 0.92)';
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(name, px + (lb.local ? 11 : 7), topY + pillH / 2 + 0.5);
+        ctx.fillText(name, tx, topY + pillH / 2 + 0.5);
         // Energy meter: always for the local player, rivals only when visibly low so the map stays clean.
         if (lb.local || ratio < 0.5) {
           const bw = pillW, bh = lb.local ? 3.5 : 2.5, bx = px, by = topY + pillH + (lb.local ? 4 : 3);

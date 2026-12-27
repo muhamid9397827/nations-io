@@ -6,6 +6,7 @@
  */
 import { Sim, TUNING, DIFFICULTY, POWERUPS, GRID } from './js/sim.js';
 import { COUNTRY_MAP, flagPath, loadFlags, countryName, countryColor } from './js/flags.js';
+import { SKINS, SKIN_MAP, BOXES, BOX_MAP, RARITIES, rollBox, normalizeCosmetics, DEFAULT_SKIN_ID } from './js/skins.js';
 import { STRINGS, makeT, applyStaticTranslations } from './js/i18n.js';
 import { Sfx } from './js/audio.js';
 import { Renderer } from './js/render.js';
@@ -58,7 +59,10 @@ const R = {};
   ['crMatches', 'cr-matches'], ['crWins', 'cr-wins'], ['crBest', 'cr-best'],
   ['crLand', 'cr-land'], ['crShare', 'cr-share'], ['crMedalsCount', 'cr-medals-count'], ['crMedals', 'cr-medals'],
   ['diffRow', 'diff-row'], ['diffDesc', 'diff-desc'],
-  ['btnSolo', 'btn-solo'], ['btnFriends', 'btn-friends'], ['btnCup', 'btn-cup'],
+  ['btnSolo', 'btn-solo'], ['btnFriends', 'btn-friends'], ['btnCup', 'btn-cup'], ['btnShop', 'btn-shop'],
+  ['shopBalance', 'shop-balance'], ['modalShop', 'modal-shop'], ['shopCoins', 'shop-coins'],
+  ['shopSkinGrid', 'shop-skin-grid'], ['shopBoxRow', 'shop-box-row'], ['shopResult', 'shop-result'],
+  ['shopStats', 'shop-stats'],
   ['recWins', 'rec-wins'], ['recBest', 'rec-best'], ['recMatches', 'rec-matches'],
   ['modalHowto', 'modal-howto'], ['screenPause', 'screen-pause'],
   ['pauseTitle', 'pause-title'], ['pauseDesc', 'pause-desc'],
@@ -130,6 +134,8 @@ const DEFAULT_PROFILE = {
     wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0,
     capitalsCaptured: 0, supplyCuts: 0, collapsedCells: 0, biggestCollapse: 0, capitalDefenses: 0,
   }, server: '',
+  // Cosmetic wallet: coins are earned from rounds and spent on crates that unlock flag-holder skins.
+  coins: 180, skin: DEFAULT_SKIN_ID, skins: [DEFAULT_SKIN_ID], boxesOpened: 0,
   countryRecords: {},
 };
 /* Medal catalog: keys match the medal_* translation strings; icons reuse the result-screen set. */
@@ -227,6 +233,9 @@ function loadProfile() {
   out.sound = out.sound !== false;
   out.name = sanitizeName(out.name);
   out.server = typeof out.server === 'string' ? out.server : '';
+  // Cosmetics: old saves without a wallet start with the starter balance; saved data is validated.
+  const cos = normalizeCosmetics(p.coins === undefined ? DEFAULT_PROFILE.coins : p.coins, p.skins, p.skin, p.boxesOpened);
+  out.coins = cos.coins; out.skins = cos.skins; out.skin = cos.skin; out.boxesOpened = cos.boxesOpened;
   out.stats.wins = Math.max(0, Number(out.stats.wins) || 0);
   out.stats.matches = Math.max(0, Number(out.stats.matches) || 0);
   out.stats.best = Math.max(0, Number(out.stats.best) || 0);
@@ -350,6 +359,113 @@ function renderRecord() {
   renderCountryRecord();
 }
 
+/* ------------------------------------------------- cosmetic vault & crates */
+function applyLocalSkin() {
+  if (renderer) renderer.setLocalSkin(SKIN_MAP[profile.skin] || SKIN_MAP[DEFAULT_SKIN_ID]);
+}
+function updateShopBalance() {
+  const n = Math.max(0, Math.floor(Number(profile && profile.coins) || 0));
+  setText(R.shopCoins, String(n));
+  if (R.shopBalance) R.shopBalance.textContent = t('shopBalanceShort', { n });
+}
+function skinPreviewHtml(skin, extraClass = '') {
+  const id = skin && SKIN_MAP[skin.id] ? skin.id : DEFAULT_SKIN_ID;
+  const flag = flagPath(profile.country);
+  return `<span class="skin-preview${extraClass ? ' ' + extraClass : ''} skin-${id}" aria-hidden="true">` +
+    `<span class="skin-pole"></span>` +
+    `<span class="skin-flag"><img src="${flag}" alt="" draggable="false"></span>` +
+    `<span class="skin-badge"><img src="${flag}" alt="" draggable="false"></span></span>`;
+}
+const skinColorStyle = (skin) => `--rarity:${(RARITIES[skin.rarity] || RARITIES.common).color};--fa:${skin.frameA};--fb:${skin.frameB};--sa:${skin.bgA};--sb:${skin.bgB};--gl:${skin.glow};`;
+function renderShop() {
+  if (!R.shopSkinGrid) return;
+  applyLocalSkin();
+  updateShopBalance();
+  const owned = new Set(profile.skins && profile.skins.length ? profile.skins : [DEFAULT_SKIN_ID]);
+  let sHtml = '';
+  for (const s of SKINS) {
+    const has = owned.has(s.id);
+    const eq = profile.skin === s.id;
+    const r = RARITIES[s.rarity] || RARITIES.common;
+    sHtml += `<button type="button" class="skin-card${has ? '' : ' locked'}${eq ? ' equipped' : ''} rarity-${s.rarity}" data-skin="${s.id}" style="${skinColorStyle(s)}" aria-pressed="${eq ? 'true' : 'false'}">` +
+      skinPreviewHtml(s) +
+      `<span class="skin-meta"><strong>${esc(t('skin_' + s.id))}</strong><small>${esc(t(r.labelKey))}</small></span>` +
+      `<span class="skin-state">${has ? esc(eq ? t('shopEquipped') : t('shopEquip')) : '🔒 ' + esc(t('shopLocked'))}</span></button>`;
+  }
+  R.shopSkinGrid.innerHTML = sHtml;
+  if (R.shopBoxRow) {
+    let bHtml = '';
+    for (const b of BOXES) {
+      const poor = (Number(profile.coins) || 0) < b.cost;
+      bHtml += `<div class="box-card box-${b.id}" style="--box-a:${b.colors[0]};--box-b:${b.colors[1]};--box-glow:${b.glow}">` +
+        `<span class="box-art" aria-hidden="true"><span class="box-lid"></span><span class="box-body"></span></span>` +
+        `<strong>${esc(t('box_' + b.id))}</strong><small>${esc(t('boxDesc_' + b.id))}</small>` +
+        `<button type="button" class="btn btn-primary btn-wide box-open-btn${poor ? ' poor' : ''}" data-box="${b.id}"${poor ? ' aria-disabled="true"' : ''}>` +
+        `<span>${esc(t('shopOpen'))}</span><b>${b.cost} ${esc(t('coinShort'))}</b></button></div>`;
+    }
+    R.shopBoxRow.innerHTML = bHtml;
+  }
+  if (R.shopStats) R.shopStats.textContent = t('shopCollection', { n: owned.size, total: SKINS.length, boxes: Math.max(0, Math.floor(Number(profile.boxesOpened) || 0)) });
+}
+function openShop() {
+  if (R.shopResult) setHidden(R.shopResult, true);
+  renderShop();
+  setHidden(R.modalShop, false);
+}
+function closeShop() {
+  setHidden(R.modalShop, true);
+  sfx.play('back');
+}
+function equipSkin(id) {
+  const skin = SKIN_MAP[id];
+  if (!skin) return;
+  if (!(profile.skins || []).includes(id)) {
+    sfx.play('back');
+    toast(t('shopEquipLocked'));
+    return;
+  }
+  if (profile.skin === id) return;
+  profile.skin = id;
+  saveProfile();
+  applyLocalSkin();
+  renderShop();
+  sfx.play('ui');
+}
+function openBox(boxId) {
+  const box = BOX_MAP[boxId];
+  if (!box) return;
+  const coins = Math.max(0, Math.floor(Number(profile.coins) || 0));
+  if (coins < box.cost) {
+    sfx.play('back');
+    toast(t('shopNotEnough'));
+    return;
+  }
+  const result = rollBox(boxId, new Set(profile.skins || [DEFAULT_SKIN_ID]), Math.random);
+  if (!result) return;
+  const skin = SKIN_MAP[result.skinId];
+  profile.coins = coins - box.cost + (result.refund || 0);
+  profile.boxesOpened = Math.max(0, Math.floor(Number(profile.boxesOpened) || 0)) + 1;
+  if (!result.duplicate) {
+    if (!Array.isArray(profile.skins)) profile.skins = [DEFAULT_SKIN_ID];
+    if (!profile.skins.includes(result.skinId)) profile.skins.push(result.skinId);
+  }
+  saveProfile();
+  renderShop();
+  const rar = RARITIES[result.rarity] || RARITIES.common;
+  if (R.shopResult) {
+    const isNew = !result.duplicate;
+    R.shopResult.className = 'shop-result rarity-' + result.rarity + (isNew ? ' new' : ' dup');
+    R.shopResult.style.setProperty('--rarity', rar.color);
+    R.shopResult.setAttribute('style', skinColorStyle(skin));
+    R.shopResult.innerHTML = (isNew ? skinPreviewHtml(skin, 'big') : '<span class="shop-dup-coin" aria-hidden="true">🪙</span>') +
+      `<div><strong>${esc(isNew ? t('shopUnlocked', { name: t('skin_' + skin.id) }) : t('shopDuplicate', { n: result.refund }))}</strong>` +
+      `<small>${esc(isNew ? t('skinDesc_' + skin.id) : t('shopDuplicateDesc'))}</small></div>`;
+    setHidden(R.shopResult, false);
+    R.shopResult.classList.remove('pop'); void R.shopResult.offsetWidth; R.shopResult.classList.add('pop');
+  }
+  sfx.play(result.duplicate ? 'gold' : (result.rarity === 'legendary' || result.rarity === 'epic' ? 'rivalryDone' : 'power'));
+}
+
 function updateSoundUi() {
   sfx.setEnabled(!!profile.sound);
   R.btnSound.classList.toggle('off', !profile.sound);
@@ -423,6 +539,8 @@ function applyLang(next, initial) {
   updateHintText();
   refreshPauseTexts();
   resetHudCache();
+  updateShopBalance();
+  if (R.modalShop && !R.modalShop.classList.contains('hidden')) renderShop();
   if (lastTwistId && (mode === 'solo' || mode === 'mp')) setTwistPill(lastTwistId);
   if (resultCtx && !R.screenResult.classList.contains('hidden')) paintResult(resultCtx);
   if (mp.room && !R.screenMp.classList.contains('hidden') && !R.mpLobby.classList.contains('hidden')) renderLobby(mp.room);
@@ -1061,6 +1179,7 @@ let soloResultRecorded = false;
 function setAppScreen(s) { R.app.dataset.screen = s; }
 function hideAllOverlays() {
   setHidden(R.modalHowto, true);
+  setHidden(R.modalShop, true);
   setHidden(R.screenPause, true);
   setHidden(R.screenResult, true);
   setHidden(R.screenMp, true);
@@ -1179,6 +1298,19 @@ function recordRoundResult(d) {
   const newBestLand = peak > prev.bestLand;
   const newBestShare = share > prev.bestShare;
   const newBestPlace = place > 0 && (prev.best === 0 || place < prev.best);
+  // Coin wallet reward: placement + land + claims + cuts + medals. Coins only buy cosmetic skins.
+  let coinsEarned = 25;
+  if (won) coinsEarned += 70;
+  else if (place === 2) coinsEarned += 45;
+  else if (place === 3) coinsEarned += 30;
+  else if (place > 0 && place <= Math.max(3, Math.ceil((Number(d.total) || 10) / 2))) coinsEarned += 15;
+  coinsEarned += Math.min(55, Math.floor(peak / 22));
+  coinsEarned += Math.min(35, Math.floor((Number(self.cellsClaimed) || 0) / 70));
+  coinsEarned += Math.min(20, Math.max(0, Math.floor(Number(self.cuts) || 0)) * 6);
+  coinsEarned += Math.min(30, Math.max(0, Math.floor(Number(self.capitalsCaptured) || 0)) * 15 + Math.max(0, Math.floor(Number(self.supplyCuts) || 0)) * 8);
+  coinsEarned += medalsEarned.length * 6;
+  coinsEarned = Math.max(20, Math.round(coinsEarned));
+  profile.coins = Math.max(0, Math.floor(Number(profile.coins) || 0)) + coinsEarned;
   rec.matches += 1;
   if (won) rec.wins += 1;
   if (place > 0 && (rec.best === 0 || place < rec.best)) rec.best = place;
@@ -1211,6 +1343,7 @@ function recordRoundResult(d) {
   gs.capitalDefenses = (Number(gs.capitalDefenses) || 0) + newStats.capitalDefenses;
   saveProfile();
   renderRecord();
+  updateShopBalance();
   const notes = [];
   if (first) {
     notes.push({ key: 'recordFirst' });
@@ -1225,7 +1358,7 @@ function recordRoundResult(d) {
   }
   return {
     country: countryId, prev, peak, share, place, total: d.total || 0, won, first,
-    medalsEarned, notes, newBestLand, newBestShare, newBestPlace, hasNew: notes.length > 0,
+    medalsEarned, notes, newBestLand, newBestShare, newBestPlace, hasNew: notes.length > 0, coinsEarned,
   };
 }
 
@@ -1464,7 +1597,8 @@ function paintResult(d) {
   }
   if (R.resultMotivation) {
     const motKey = ri && ri.hasNew && !ri.first ? 'recordKeepGoing' : 'recordNextTime';
-    R.resultMotivation.textContent = t(motKey, { country: playerCountryName });
+    const coinNote = ri && ri.coinsEarned ? '  •  ' + t('coinsEarnedNote', { n: ri.coinsEarned }) : '';
+    R.resultMotivation.textContent = t(motKey, { country: playerCountryName }) + coinNote;
   }
   // Shareable result card: flag, place, land share and game link.
   if (R.shareCard) {
@@ -1558,6 +1692,7 @@ function toMenu() {
   if (!attractSim || attractSim.state === 'ended') newAttractSim();
   else renderer.reset(attractSim.seed);
   renderRecord();
+  updateShopBalance();
 }
 
 /* ------------------------------------------------------------ multiplayer */
@@ -2417,10 +2552,21 @@ function bindUi() {
 
   on(R.btnHowtoTop, 'click', () => { sfx.play('ui'); setHidden(R.modalHowto, false); });
   on(R.modalHowto, 'click', (e) => { if (e.target === R.modalHowto) closeHowto(); });
+  on(R.btnShop, 'click', () => { sfx.play('ui'); openShop(); });
+  on(R.modalShop, 'click', (e) => { if (e.target === R.modalShop) closeShop(); });
+  on(R.shopSkinGrid, 'click', (e) => {
+    const card = e.target && e.target.closest ? e.target.closest('[data-skin]') : null;
+    if (card) equipSkin(card.getAttribute('data-skin'));
+  });
+  on(R.shopBoxRow, 'click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-box]') : null;
+    if (btn) openBox(btn.getAttribute('data-box'));
+  });
   document.querySelectorAll('[data-close]').forEach((btn) => {
     on(btn, 'click', () => {
       const id = btn.getAttribute('data-close');
       if (id === 'modal-howto') closeHowto();
+      else if (id === 'modal-shop') closeShop();
       else if (id === 'screen-mp') mpCloseModal();
       else if (id === 'screen-cup') closeCup();
     });
@@ -2536,6 +2682,10 @@ function bindActionButton(btn, onDown) {
 }
 
 function onKeyDown(e) {
+  if (R.modalShop && !R.modalShop.classList.contains('hidden')) {
+    if (e.code === 'Escape') { closeShop(); e.preventDefault(); }
+    return;
+  }
   if (!R.modalHowto.classList.contains('hidden')) {
     if (e.code === 'Escape') { closeHowto(); e.preventDefault(); }
     return;
@@ -2684,6 +2834,8 @@ async function boot() {
   if (IS_TOUCH) R.app.classList.add('touch');
   sfx = new Sfx();
   renderer = new Renderer(R.canvas);
+  applyLocalSkin();
+  updateShopBalance();
   bindUi();
   bindControls();
   bindAudioUnlock();
