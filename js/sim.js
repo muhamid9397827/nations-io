@@ -68,6 +68,7 @@ export const TUNING = {
   COMBO_WINDOW: 3.2,
   BOT_GRACE: 2.4,
   BOT_ESCALATE: 70,
+  BOT_DEFENSE_CAUTION: 180,
   CAPITAL_SIEGE_R: 240,
 };
 
@@ -260,6 +261,7 @@ export class Sim {
       capitalGx: 0, capitalGy: 0, capitalX: 0, capitalY: 0,
       capitalsCaptured: 0, supplyCuts: 0, collapsedCells: 0, biggestCollapse: 0, capitalDefenses: 0,
       _capThreatBy: 0, _capThreatStart: 0, _capThreatUntil: 0, _capThreatConfirmed: false,
+      _lostSpots: [],
       orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
@@ -742,6 +744,12 @@ export class Sim {
       planLen: 0,
       lapseCheckT: 0,
       lapseUntil: 0,
+      defT: this.rng() * 0.15,
+      guardX: 0,
+      guardY: 0,
+      guardDefend: false,
+      defendCut: false,
+      defendRetryT: 0,
     };
   }
 
@@ -752,6 +760,191 @@ export class Sim {
     let t = clamp((this.time - TUNING.BOT_GRACE) / span, 0, 1);
     t = t * t * (3 - 2 * t);
     return 0.22 + 0.78 * t;
+  }
+
+  /* Extra defensive caution during the first three minutes; decays smoothly to zero. */
+  _botDefenseCaution() {
+    const span = TUNING.BOT_DEFENSE_CAUTION || 180;
+    return clamp(1 - (this.time - TUNING.BOT_GRACE) / Math.max(1, span), 0, 1);
+  }
+
+  /* Radial defensive buffer around the capital (8 directions): distance to the nearest non-owned
+   * cell per direction, plus a weighted vector pointing toward the weakest exposed sides. */
+  _botCapitalBuffer(b) {
+    const dirs = [[1, 0], [0.707, 0.707], [0, 1], [-0.707, 0.707], [-1, 0], [-0.707, -0.707], [0, -1], [0.707, -0.707]];
+    let sum = 0, minD = 999, wx = 0, wy = 0, weakSum = 0;
+    const MAXD = 420;
+    for (let k = 0; k < 8; k++) {
+      const dx = dirs[k][0], dy = dirs[k][1];
+      let d = 0;
+      for (let s = CELL * 2; s <= MAXD; s += CELL * 2) {
+        if (this._ownerAt(b.capX + dx * s, b.capY + dy * s) !== b.idx) { d = s; break; }
+        d = s;
+      }
+      sum += d;
+      if (d < minD) minD = d;
+      const w = Math.max(0, MAXD - d);
+      wx += dx * w; wy += dy * w; weakSum += w;
+    }
+    return { min: minD, avg: sum / 8, weakX: wx, weakY: wy, weakSum };
+  }
+
+  /* Furthest point along b→(tx,ty) that stays on owned land (no exposed trail while consolidating). */
+  _botOwnAdvance(b, tx, ty) {
+    const dx = tx - b.x, dy = ty - b.y;
+    const d = hypot(dx, dy);
+    if (d < 6) return null;
+    const n = Math.max(1, Math.ceil(d / 8));
+    let bestF = 0;
+    for (let i = 1; i <= n; i++) {
+      const f = i / n;
+      if (this._ownerAt(b.x + dx * f, b.y + dy * f) === b.idx) bestF = f; else break;
+    }
+    if (bestF <= 0) return null;
+    const x = b.x + dx * bestF, y = b.y + dy * bestF;
+    return hypot(x - b.x, y - b.y) >= 6 ? { x, y } : null;
+  }
+
+  /* Nearest safe point on a rival's exposed trail: prefers short travel but avoids the rival's
+   * moving head and other enemies. Higher planning weighs safety more accurately. */
+  _botInterceptPoint(b, e) {
+    const trail = e ? e.trail : null;
+    const n = trail ? trail.length : 0;
+    if (!n) return null;
+    const planning = b.bot && Number.isFinite(b.bot.planning) ? b.bot.planning : 0.55;
+    const maxR = Math.max(120, this.radius - 50);
+    const cand = [];
+    const add = (x, y) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (x * x + y * y > maxR * maxR) return;
+      cand.push({ x, y });
+    };
+    if (n === 1) add(trail[0].x, trail[0].y);
+    else {
+      const samples = 11;
+      for (let si = 0; si <= samples; si++) {
+        const idx = Math.round(si / samples * (n - 1));
+        add(trail[idx].x, trail[idx].y);
+      }
+      const nt = this._nearestOnTrail(b.x, b.y, trail, e);
+      if (nt) add(nt.x, nt.y);
+    }
+    if (!cand.length) return null;
+    const riskW = 0.55 + planning * 0.55;
+    let best = null, bestScore = 1e9;
+    for (let i = 0; i < cand.length; i++) {
+      const p = cand[i];
+      const d = hypot(p.x - b.x, p.y - b.y);
+      if (d > 720) continue;
+      let risk = 0;
+      const dh = hypot(p.x - e.x, p.y - e.y);
+      if (dh < 100) risk += (1 - dh / 100) * 0.9;
+      for (const q of this.players) {
+        if (!q.alive || q === b || q === e) continue;
+        const qx = q.x + (q.vx || 0) * 0.22, qy = q.y + (q.vy || 0) * 0.22;
+        const dq = hypot(p.x - qx, p.y - qy);
+        const rr = 105 + (q.trail.length > 0 ? 35 : 0) + (q.dashTime > 0 ? 20 : 0);
+        if (dq < rr) risk += (1 - dq / rr) * (q.trail.length > 0 ? 1 : 0.45) * (q.dashTime > 0 ? 1.2 : 1);
+      }
+      const score = d + risk * riskW * 170;
+      if (score < bestScore) { bestScore = score; best = { x: p.x, y: p.y, d, risk, nearHead: dh < 60 }; }
+    }
+    return best;
+  }
+
+  /* Active enemy trail near our capital: estimate attacker closure time vs our intercept options. */
+  _botCapitalDanger(b) {
+    if (!b || !b.alive) return null;
+    const ai = b.bot;
+    const planning = ai && Number.isFinite(ai.planning) ? ai.planning : 0.55;
+    const early = this._botDefenseCaution();
+    const mySpeed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
+    const detectR = 270 + planning * 150 + early * 80;
+    let best = null, bestScore = 1e9;
+    for (const e of this.players) {
+      if (!e.alive || e === b || e.trail.length < 2) continue;
+      if (b.capX < e.trailMinX - detectR || b.capX > e.trailMaxX + detectR ||
+        b.capY < e.trailMinY - detectR || b.capY > e.trailMaxY + detectR) continue;
+      const dTrail = this._distToTrail(b.capX, b.capY, e.trail, e);
+      if (dTrail > detectR) continue;
+      const eSpeed = TUNING.SPEED * (e.overdrive > 0 ? 1.16 : 1) + (e.dashTime > 0 ? TUNING.DASH_IMPULSE * 0.45 : 0);
+      const dHome = e._hasExit ? hypot(e.x - e._exitX, e.y - e._exitY) : Math.max(160, e.trailLen * 0.55);
+      // Estimated remaining time for the attacker to close the loop/return to their own land.
+      const etaClose = (dHome + Math.max(0, dTrail - 70) * 0.7) / Math.max(120, eSpeed) + 0.18;
+      const intercept = this._botInterceptPoint(b, e);
+      const etaIntercept = intercept
+        ? (intercept.d / Math.max(120, mySpeed) + 0.12 + (b.trail.length > 0 ? 0.14 : 0.02))
+        : 999;
+      const score = etaClose * 1.4 + dTrail / detectR;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { enemy: e, dTrail, etaClose, intercept, etaIntercept, detectR };
+      }
+    }
+    return best;
+  }
+
+  /* Hold a defensive position on owned land between the capital and the attacker (never outside). */
+  _botSetGuard(b, danger) {
+    const ai = b.bot;
+    if (!ai) return;
+    const planning = ai.planning ?? 0.55;
+    const e = danger ? danger.enemy : null;
+    ai.mode = 'guard'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+    ai.route = null; ai.cutId = null; ai.guardDefend = true; ai.defendCut = false;
+    let gx = b.capX, gy = b.capY;
+    if (e && e.alive) {
+      const dx = e.x - b.capX, dy = e.y - b.capY;
+      const d = hypot(dx, dy);
+      if (d > 1) {
+        const gr = 55 + planning * 55;
+        gx = b.capX + dx / d * gr;
+        gy = b.capY + dy / d * gr;
+      }
+    }
+    // Move along owned land toward that defensive point (clamped to our own territory).
+    let target = this._botOwnAdvance(b, gx, gy);
+    if (!target) target = this._botOwnAdvance(b, b.capX, b.capY);
+    if (target) { ai.guardX = target.x; ai.guardY = target.y; }
+    else { ai.guardX = b.x; ai.guardY = b.y; }
+  }
+
+  /* Start the best legal defense for an active capital threat: intercept the attacker trail on a
+   * safe point (time-to-intercept vs attacker close ETA), otherwise guard/recover on owned land. */
+  _botPrepareCapitalDefense(b, danger) {
+    const ai = b.bot;
+    if (!ai || !danger) return false;
+    const e = danger.enemy;
+    const planning = ai.planning ?? 0.55;
+    const discipline = ai.discipline ?? 0.55;
+    const speed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
+    const onTrail = b.trail.length > 0;
+    const ip = danger.intercept || (e && e.alive && e.trail.length >= 2 ? this._botInterceptPoint(b, e) : null);
+    const energyNeed = 7 + discipline * 5;
+    if (!onTrail && e && e.alive && e.trail.length >= 2 && ip && b.energy > energyNeed && this.time >= (ai.defendRetryT || 0)) {
+      const eta = ip.d / Math.max(120, speed) + 0.03;
+      const margin = 0.65 + planning * 0.35 + (1 - planning) * 0.25;
+      if (eta <= danger.etaClose + margin) {
+        ai.mode = 'cut'; ai.cutId = e.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
+        ai.cutMaxT = Math.min(2.8, eta + 0.65 + planning * 0.55);
+        ai.cutBudget = Math.min(3000, b.trailLen + ip.d + 220 + planning * 260 + Math.min(140, b.energy * 1.5));
+        ai.cutRange = Math.max(360, ip.d + 160);
+        ai.defendCut = true;
+        ai.nextHuntT = Math.min(ai.nextHuntT || 0, this.time + 0.8);
+        ai.route = null; ai.home = null; ai.homeT = 0;
+        return true;
+      }
+    }
+    if (onTrail) {
+      // Not enough time/room for a clean intercept from an exposed trail: return through the planner.
+      if (ai.mode !== 'home') {
+        ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+        ai.route = null; ai.cutId = null; ai.defendCut = false;
+      }
+      return true;
+    }
+    this._botSetGuard(b, danger);
+    return true;
   }
 
   /* Distance from a point to the polyline (segments, not just vertices). An optional live tip
@@ -1018,19 +1211,37 @@ export class Sim {
     const planning = ai.planning ?? 0.55;
     const discipline = ai.discipline ?? 0.55;
     const tempo = this._botTempo();
-    const attackTempo = 0.32 + 0.68 * tempo;
+    const early = this._botDefenseCaution();
+    const attackTempo = (0.32 + 0.68 * tempo) * (1 - 0.22 * early);
     const capTempo = clamp((tempo - 0.30) / 0.70, 0, 1);
+    const buffer = this._botCapitalBuffer(b);
+    const weakLen = hypot(buffer.weakX, buffer.weakY);
+    const weakX = weakLen > 1e-6 ? buffer.weakX / weakLen : 0;
+    const weakY = weakLen > 1e-6 ? buffer.weakY / weakLen : 0;
+    // Local openness around the bot: low open fraction means a narrow corridor worth widening.
+    let localOwn = 0, localTot = 0;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        localTot++;
+        if (this._ownerAt(b.x + dx * CELL * 2, b.y + dy * CELL * 2) === b.idx) localOwn++;
+      }
+    }
+    const localNarrow = localOwn / Math.max(1, localTot) < 0.42;
     const depthMax = ai.reach * (0.82 + this.rng() * 0.4);
     const widthMax = ai.greed * (0.82 + this.rng() * 0.4);
     const energyScale = clamp(b.energy / 48, 0.6, 1.2);
     // Stronger flags are greedier about carving enemy land; weaker ones prefer safe neutral ground.
-    let sumCells = 0, rivals = 0, leaderIdx = 0, leaderCells = -1;
+    let sumCells = 0, rivals = 0, leaderIdx = 0, leaderCells = -1, nearCap = Infinity;
     for (const e of this.players) if (e.alive && e !== b) {
       sumCells += e.cells; rivals++;
       if (e.cells > leaderCells) { leaderCells = e.cells; leaderIdx = e.idx; }
+      const dc = hypot(e.x - b.capX, e.y - b.capY);
+      if (dc < nearCap) nearCap = dc;
     }
     const avgRival = rivals ? sumCells / rivals : b.cells;
     const leaderGap = rivals ? clamp(leaderCells / Math.max(1, avgRival) - 1, 0, 1.5) : 0;
+    const capPressure = Number.isFinite(nearCap) ? clamp(1 - (nearCap - 160) / 520, 0, 1) : 0;
     const strength = clamp(0.65 + (b.cells - avgRival) / 2500, 0.35, 1.55);
     const profileWeight = ai.profile === 'expander' ? 0.42 : ai.profile === 'hunter' ? 0.78
       : ai.profile === 'defender' ? 0.55 : ai.profile === 'adventurer' ? 1.0 : 0.82;
@@ -1077,6 +1288,15 @@ export class Sim {
       const energyNeed = 12 + pathLen * (TUNING.CELL_DRAIN / TUNING.SPEED) + (1 - tempo) * 3 + discipline * 7;
       if (b.energy < energyNeed) continue;
       const M = arcPoint(Math.PI / 2), E = wps[wps.length - 1];
+      const insideArc = (px, py) => {
+        const rx = px - b.x, ry = py - b.y;
+        const fwd = rx * dirX + ry * dirY;
+        const lat = (rx * perpX + ry * perpY) * side;
+        if (lat < -4 || lat > W * 1.02 || fwd < bd - 18) return false;
+        const t = clamp(lat / Math.max(1, W), 0, 1);
+        const phi = Math.acos(1 - 2 * t);
+        return fwd <= bd + D * 0.92 * Math.sin(phi) + 16;
+      };
       let neutral = 0, own = 0, enemy = 0, enemyScore = 0, outside = 0;
       for (let ri = 0; ri < 3; ri++) {
         const rho = (ri + 1) / 3;
@@ -1146,37 +1366,57 @@ export class Sim {
         }
       }
       const totalRisk = risk + trailRisk * (1.15 - 0.45 * tempo);
-      const riskPenalty = totalRisk * (0.45 + planning * 0.55) * (0.8 + discipline * 0.8) * (1.15 + (1 - tempo) * 0.65);
+      const riskPenalty = totalRisk * (0.45 + planning * 0.55) * (0.8 + discipline * 0.8) * (1.15 + (1 - tempo) * 0.65 + early * 0.55);
       // Strategic value: enclosing a rival capital can topple the whole country, and carving
       // into enemy land can sever large regions from their capital (supply collapse).
       let capitalBonus = 0, capRisk = 0;
-      const capCaution = clamp(1 - capTempo / 0.65, 0, 1);
+      const capCaution = clamp(Math.max(1 - capTempo / 0.65, early * 0.7), 0, 1);
       for (const e of this.players) {
         if (!e.alive || e === b) continue;
-        const rx = e.capX - b.x, ry = e.capY - b.y;
-        const fwd = rx * dirX + ry * dirY;
-        const lat = (rx * perpX + ry * perpY) * side;
-        if (lat < -4 || lat > W * 1.02 || fwd < bd - 18) continue;
-        const t = clamp(lat / Math.max(1, W), 0, 1);
-        const phi = Math.acos(1 - 2 * t);
-        const bound = bd + D * 0.92 * Math.sin(phi) + 16;
-        if (fwd <= bound) {
-          if (capCaution > 0) capRisk = Math.max(capRisk, capCaution * (1.4 + planning * 1.2 + discipline * 0.6));
-          let cb = (3.8 + planning * 4.2 + ai.aggression * 3.2) * (0.15 + 0.85 * capTempo);
-          cb += Math.min(4.2, (e.cells || 0) / 900) * (0.3 + 0.7 * tempo);
-          const ratio = (b.cells + 1) / ((e.cells || 0) + 1);
-          if (ratio < 0.72) cb *= 0.55 + 0.45 * ratio;
-          else if (ratio > 1.25) cb *= 1.12;
-          if (e.energy < 32) cb *= 1.12;
-          if (cb > capitalBonus) capitalBonus = cb;
+        if (!insideArc(e.capX, e.capY)) continue;
+        if (capCaution > 0) capRisk = Math.max(capRisk, capCaution * (1.4 + planning * 1.2 + discipline * 0.6));
+        let cb = (3.8 + planning * 4.2 + ai.aggression * 3.2) * (0.15 + 0.85 * capTempo);
+        cb += Math.min(4.2, (e.cells || 0) / 900) * (0.3 + 0.7 * tempo);
+        const ratio = (b.cells + 1) / ((e.cells || 0) + 1);
+        if (ratio < 0.72) cb *= 0.55 + 0.45 * ratio;
+        else if (ratio > 1.25) cb *= 1.12;
+        if (e.energy < 32) cb *= 1.12;
+        if (cb > capitalBonus) capitalBonus = cb;
+      }
+      // Reclaim important lost cells (near our capital / choke area) when the opportunity is safe.
+      let reclaimBonus = 0;
+      if (b._lostSpots && b._lostSpots.length) {
+        for (let si = 0; si < b._lostSpots.length; si++) {
+          const s = b._lostSpots[si];
+          const age = this.time - s.t;
+          if (age > 65 || this._ownerAt(s.x, s.y) === b.idx) continue;
+          if (!insideArc(s.x, s.y)) continue;
+          const rb = (0.9 + planning * 1.2 + discipline * 0.5) * (1 - clamp(age / 80, 0, 1) * 0.5);
+          if (rb > reclaimBonus) reclaimBonus = rb;
         }
       }
+      // Balanced defense around the capital: favor loops that widen the weakest exposed sides,
+      // widen narrow corridors near the bot, and stay compact instead of drifting far away.
+      let sumX = 0, sumY = 0;
+      for (let wi = 0; wi < wps.length; wi++) { sumX += wps[wi].x; sumY += wps[wi].y; }
+      const cenX = sumX / wps.length, cenY = sumY / wps.length;
+      const capDist = hypot(cenX - b.capX, cenY - b.capY);
+      let defenseBonus = 0;
+      if (weakLen > 1e-6) {
+        const cdx = cenX - b.capX, cdy = cenY - b.capY, cd = capDist || 1;
+        const align = (cdx * weakX + cdy * weakY) / cd;
+        if (align > 0) defenseBonus += align * (0.7 + planning * 1.1 + discipline * 0.5) * (0.55 + 0.45 * early);
+      }
+      if (localNarrow) defenseBonus += (1.2 + planning * 1.0 + discipline * 0.5) * clamp(1 - pathLen / 950, 0, 1);
+      // When rivals are close to our capital, prefer compact defensive expansion over drifting.
+      if (capPressure > 0.05) defenseBonus += capPressure * (0.8 + planning * 0.8) * clamp(1 - capDist / 680, 0, 1);
+      const compactPenalty = capDist * (0.002 + planning * 0.0012) * (1 + early * 0.9 + capPressure * 1.2);
       // A loop whose interior is mostly enemy cells is slicing a narrow enemy strip/corridor —
       // exactly the kind of cut that severs a large region from the rival capital.
       const corridorBonus = (enemy >= 2 && enemy >= own * 1.35)
         ? (0.9 + planning * 1.5 + ai.aggression * 1.1) * (0.25 + 0.75 * tempo) : 0;
       const supplyBonus = (enemy * (0.10 + ai.aggression * 0.18 + planning * 0.14) + capitalBonus + corridorBonus) * attackTempo;
-      let score = gain + supplyBonus - own * 0.55 - outside * 6 + (D * 0.8 + W * 0.5) * 0.012 - riskPenalty - capRisk;
+      let score = gain + supplyBonus + defenseBonus + reclaimBonus - own * 0.55 - outside * 6 + (D * 0.8 + W * 0.5) * 0.012 - riskPenalty - capRisk - compactPenalty;
       if (enemy > neutral && b.energy < 44 + discipline * 10) score -= 3 + (1 - tempo) * 3;
       if (ai.profile === 'adventurer') score *= 1.03 + planning * 0.02;
       // Mild preference for loops nearer the middle (land on the rim gets eroded).
@@ -1231,6 +1471,7 @@ export class Sim {
     const planning = ai.planning ?? 0.55;
     const discipline = ai.discipline ?? 0.55;
     const tempo = this._botTempo();
+    const early = this._botDefenseCaution();
 
     // 1. Meteor dodge target.
     ai.dodge = null;
@@ -1263,29 +1504,40 @@ export class Sim {
       if (ai.planActive && ai.mode === 'cut') {
         const e = this.players.find((p) => p.id === ai.cutId);
         const cutMax = ai.cutMaxT || (1.0 + planning * 1.2);
-        if (e && e.alive && e.trail.length >= 2 && ai.cutT < cutMax && !ai.dodge && b.energy > 14) return;
-        ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.cutId = null;
+        const minCutEnergy = ai.defendCut ? 4 : 14;
+        if (e && e.alive && e.trail.length >= 2 && ai.cutT < cutMax && !ai.dodge && b.energy > minCutEnergy) return;
+        if (ai.defendCut) ai.defendRetryT = this.time + 0.65;
+        ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.cutId = null; ai.defendCut = false;
       }
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
-      if (this.time < ai.cautionUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
       if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
+      // Assess capital danger before leaving land or lingering: active siege trail near home.
+      const capDanger = this._botCapitalDanger(b);
+      if (capDanger) { this._botPrepareCapitalDefense(b, capDanger); return; }
+      if (this.time < ai.cautionUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
       // Just closed a loop: pause briefly on our own land so the next trail starts from a calm,
       // clear heading instead of curling straight back over itself after the claim.
       if (this.time < ai.postLandUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
-      // Defend our capital when a rival's exposed trail gets close enough to sever or capture it.
-      const capThreat = this._botCapitalThreat(b);
-      if (capThreat) {
-        const dT = hypot(capThreat.x - b.x, capThreat.y - b.y);
-        const defendRange = 300 + ai.reach * 0.55 + planning * 20;
-        if (capThreat.trail.length >= 2 && b.energy > 18 + discipline * 6 && dT < defendRange) {
-          ai.mode = 'cut'; ai.cutId = capThreat.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
-          ai.cutMaxT = 1.1 + planning * 1.2;
-          ai.cutBudget = Math.min(2000, 320 + planning * 520 + Math.min(160, b.energy * 2.8));
-          ai.cutRange = defendRange;
-          ai.nextHuntT = this.time + 1.0;
+      // Rally back over owned land toward the capital when we drifted too far away; this keeps a
+      // balanced defensive blob around the capital and shortens the return lane if attacked.
+      const distCap = hypot(b.x - b.capX, b.y - b.capY);
+      let nearCap = Infinity;
+      for (const q of this.players) {
+        if (!q.alive || q === b) continue;
+        const dq = hypot(q.x - b.capX, q.y - b.capY);
+        if (dq < nearCap) nearCap = dq;
+      }
+      const enemyPressure = Number.isFinite(nearCap) ? clamp(1 - (nearCap - 160) / 520, 0, 1) : 0;
+      const stageR = (225 + planning * 170 + Math.sqrt(Math.max(1, b.cells)) * 24) * (1 - 0.22 * early) * (1 - 0.32 * enemyPressure);
+      if (distCap > stageR) {
+        const tx = b.capX + (b.x - b.capX) / distCap * stageR * 0.88;
+        const ty = b.capY + (b.y - b.capY) / distCap * stageR * 0.88;
+        const adv = this._botOwnAdvance(b, tx, ty);
+        if (adv) {
+          ai.mode = 'guard'; ai.guardX = adv.x; ai.guardY = adv.y; ai.guardDefend = false; ai.defendCut = false;
+          ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.cutId = null;
           return;
         }
-        ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return;
       }
       // A rival lurking right next to our land: wait on home land instead of stepping out.
       const lurkR = ai.profile === 'defender' ? 150 : 90;
@@ -1314,20 +1566,20 @@ export class Sim {
         const avgRival = rivals ? sumCells / rivals : b.cells;
         const leaderGap = leaderCells > 0 ? clamp(leaderCells / Math.max(1, avgRival) - 1, 0, 1.5) : 0;
         const cutRange = (165 + ai.reach * 0.55 + planning * 75) * (0.82 + 0.18 * tempo);
-        // Risk tolerance rises only as the early safe-expansion phase ends.
-        const maxRisk = 0.52 + 0.14 * tempo;
+        // Risk tolerance rises as the early safe phase ends; first three minutes stay defensive.
+        const maxRisk = 0.52 + 0.14 * tempo - 0.10 * early;
         let target = null, bestS = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b || e.trail.length < 3 || e.trailLen < 42) continue;
           const dd = hypot(e.x - b.x, e.y - b.y);
           if (dd > cutRange + 70) continue;
-          const nt = this._nearestOnTrail(b.x, b.y, e.trail, e);
-          if (nt.d > cutRange) continue;
-          const ntDist = hypot(nt.x - b.x, nt.y - b.y);
+          const ip = this._botInterceptPoint(b, e);
+          if (!ip || ip.d > cutRange * 1.12) continue;
+          const ntDist = ip.d;
           const pathEst = Math.max(ntDist, dd * 0.75);
-          const energyNeed = 22 + pathEst * 2 * (TUNING.CELL_DRAIN / TUNING.SPEED) * 1.35 + discipline * 10 + 6;
+          const energyNeed = 22 + pathEst * 2 * (TUNING.CELL_DRAIN / TUNING.SPEED) * 1.35 + discipline * 10 + 6 + early * 5;
           if (b.energy < energyNeed) continue;
-          let score = dd * 0.55 + nt.d * 0.5 - Math.min(130, e.trailLen * 0.1);
+          let score = dd * 0.55 + ntDist * 0.5 - Math.min(130, e.trailLen * 0.1) - (ip.nearHead ? 8 : 0);
           score -= (e.cells > b.cells * 1.25 ? 30 : 0) + (e.cells < b.cells * 0.6 ? 45 + planning * 16 : 0);
           if (ai.profile === 'hunter') score -= 38 + planning * 12;
           else if (ai.profile === 'opportunist') score -= 12 + planning * 8;
@@ -1346,7 +1598,7 @@ export class Sim {
           const nearOwnCap = this._distToTrail(b.capX, b.capY, e.trail, e) < TUNING.CAPITAL_SIEGE_R + 60;
           if (nearOwnCap) score -= 55 + planning * 25;
           // Evaluate risk before attacking; lower-skill bots underestimate it (human-like error).
-          const rawRisk = this._botCutRisk(b, nt.x, nt.y, e.id);
+          const rawRisk = (ip.risk || 0) * 0.55 + this._botCutRisk(b, ip.x, ip.y, e.id) * 0.9;
           const perceived = rawRisk * (0.5 + planning * 0.6);
           if (perceived > maxRisk) continue;
           score += perceived * (70 + discipline * 45);
@@ -1357,6 +1609,7 @@ export class Sim {
           ai.cutMaxT = 1.0 + planning * 1.2 + (1 - tempo) * 0.15;
           ai.cutBudget = Math.min(2000, 300 + planning * 520 + Math.min(160, b.energy * 2.8));
           ai.cutRange = cutRange;
+          ai.defendCut = false;
           ai.nextHuntT = this.time + (ai.profile === 'hunter' ? 1.8 : 2.4) + this.rng() * 2.2 + (1 - tempo) * 5.0;
           return;
         }
@@ -1368,6 +1621,7 @@ export class Sim {
         ai.mode = 'expand'; ai.wps = plan.wps; ai.wp = 0; ai.planActive = true;
         ai.trailBudget = plan.budget; ai.maxTrailT = plan.maxTrailT;
         ai.planLen = plan.pathLen; ai.safeTrailLen = plan.safeTrailLen; ai.cutId = null;
+        ai.defendCut = false; ai.guardDefend = false;
       } else {
         ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0;
       }
@@ -1714,8 +1968,24 @@ export class Sim {
     }
     if (!trailOn) ai.route = null;
     if (ai.mode === 'rest' && !onHomeNow) ai.mode = 'home';
+    if (trailOn && ai.mode === 'guard') {
+      ai.mode = 'home'; ai.guardDefend = false; ai.route = null; ai.home = null; ai.homeT = 0;
+    }
     const planning = ai.planning ?? 0.55;
     const discipline = ai.discipline ?? 0.55;
+    // Fast defensive assessment while on owned land, scaled by difficulty: do not wait idle while
+    // an active siege trail can still be intercepted. (Insane reacts fastest, easy slowest.)
+    ai.defT -= dt;
+    if (ai.defT <= 0) {
+      ai.defT = 0.12 + (1 - planning) * 0.18;
+      if (!ai.dodge && !trailOn && onHomeNow && this.time >= TUNING.BOT_GRACE) {
+        const capDanger = this._botCapitalDanger(b);
+        if (capDanger) this._botPrepareCapitalDefense(b, capDanger);
+        else if (ai.mode === 'guard' && ai.guardDefend) {
+          ai.mode = 'rest'; ai.guardDefend = false; ai.thinkT = 0;
+        }
+      }
+    }
     // Rare human-like lapse for lower difficulties: briefly commits to the steering goal without
     // re-checking the self-trail arc. Physics/collision laws are unchanged; smart bots never lapse.
     if (trailOn && ai.mistakeRate > 0 && this.time >= ai.lapseUntil) {
@@ -1736,23 +2006,44 @@ export class Sim {
       if (trailOn) {
         const look = 0.10 + ai.prediction * 0.18 + planning * 0.08;
         const baseR = 64 + ai.prediction * 36 + planning * 42;
-        let danger = false;
+        let trailDanger = false;
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
           const ex = e.x + (e.vx || 0) * look, ey = e.y + (e.vy || 0) * look;
           const rr = baseR + (e.dashTime > 0 ? 24 : 0) + (e.trail.length > 0 ? 6 : 0);
           if (ex < b.trailMinX - rr || ex > b.trailMaxX + rr || ey < b.trailMinY - rr || ey > b.trailMaxY + rr) continue;
-          if (this._distToTrail(ex, ey, b.trail, b) < rr) { danger = true; break; }
+          if (this._distToTrail(ex, ey, b.trail, b) < rr) { trailDanger = true; break; }
         }
-        // An enemy trail near our capital also means it is time to come home and defend.
-        if (!danger) {
-          const threat = this._botCapitalThreat(b);
-          if (threat && !(ai.mode === 'cut' && ai.cutId === threat.id)) danger = true;
+        // Active siege trail near our capital: compare time needed to return / intercept against
+        // the attacker's estimated time to close the loop. Return if timely, otherwise intercept.
+        const capDanger = this._botCapitalDanger(b);
+        const capActive = !!(capDanger && capDanger.enemy && capDanger.enemy.trail.length >= 2);
+        const alreadyDefending = !!(capActive && ai.mode === 'cut' && ai.defendCut && ai.cutId === capDanger.enemy.id);
+        if (capActive && !alreadyDefending) {
+          const ip = capDanger.intercept;
+          const speed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
+          const etaInt = ip ? (ip.d / Math.max(120, speed) + 0.14) : 999;
+          const homeCell = this._nearestOwnCell(b, b.x, b.y);
+          const etaHome = homeCell.found ? homeCell.d / Math.max(120, speed) : 2.5;
+          const canIntercept = !!(ip && b.energy > 8 + discipline * 4 && this.time >= (ai.defendRetryT || 0) && etaInt <= capDanger.etaClose + 0.35 + planning * 0.35);
+          const directNeeded = etaHome > Math.max(0.2, capDanger.etaClose - 0.15) || etaInt + 0.25 < etaHome;
+          if (canIntercept && directNeeded) {
+            ai.mode = 'cut'; ai.cutId = capDanger.enemy.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
+            ai.cutMaxT = Math.min(2.8, etaInt + 0.7 + planning * 0.55);
+            ai.cutBudget = Math.min(3200, b.trailLen + ip.d + 260 + planning * 300 + Math.min(160, b.energy * 1.5));
+            ai.cutRange = Math.max(380, ip.d + 180);
+            ai.defendCut = true; ai.route = null; ai.home = null; ai.homeT = 0; ai.guardDefend = false;
+            trailDanger = false; // saving the capital takes priority over generic retreat
+          } else if (ai.mode !== 'home' && ai.mode !== 'rest') {
+            ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+            ai.route = null; ai.cutId = null; ai.defendCut = false;
+          }
         }
-        if (danger) {
+        if (trailDanger && !(ai.mode === 'cut' && ai.defendCut)) {
           // No shield can save an exposed trail now: abort the loop and sprint home immediately.
           if (ai.mode !== 'home' && ai.mode !== 'rest') {
-            ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.route = null; ai.cutId = null;
+            ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+            ai.route = null; ai.cutId = null; ai.defendCut = false;
           }
         }
       }
@@ -1769,8 +2060,9 @@ export class Sim {
       const cutMax = ai.cutMaxT || (1.0 + planning * 1.2);
       const tooFar = e && hypot(e.x - b.x, e.y - b.y) > (ai.cutRange || 360) * 1.4;
       if (!e || !e.alive || e.trail.length < 2 || ai.cutT > cutMax || tooFar) {
+        if (ai.defendCut) ai.defendRetryT = this.time + 0.65;
         ai.mode = trailOn ? 'home' : 'land';
-        ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.cutId = null; ai.route = null;
+        ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.cutId = null; ai.route = null; ai.defendCut = false;
       }
     }
 
@@ -1797,8 +2089,11 @@ export class Sim {
         }
       }
     } else if (!ai.dodge && ai.mode === 'cut' && trailOn) {
-      if (b.energy < 14 || b.trailLen > (ai.cutBudget || 600) || ai.cutT > (ai.cutMaxT || (1.0 + planning * 1.2))) {
-        ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0; ai.cutId = null; ai.route = null;
+      const minCutEnergy = ai.defendCut ? 4 : 14;
+      if (b.energy < minCutEnergy || b.trailLen > (ai.cutBudget || 600) || ai.cutT > (ai.cutMaxT || (1.0 + planning * 1.2))) {
+        if (ai.defendCut) ai.defendRetryT = this.time + 0.65;
+        ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+        ai.cutId = null; ai.route = null; ai.defendCut = false;
       }
     }
 
@@ -1815,12 +2110,20 @@ export class Sim {
       } else if (ai.mode === 'cut') {
         const e = this.players.find((p) => p.id === ai.cutId);
         if (e && e.alive && e.trail.length >= 2) {
-          const nt = this._nearestOnTrail(b.x, b.y, e.trail, e);
-          // Lead the cut towards where the rival is heading (more accurate with planning/prediction).
-          const leadT = 0.05 + ai.prediction * 0.16 + planning * 0.04;
-          gx = nt.x + e.vx * leadT; gy = nt.y + e.vy * leadT;
+          // Aim at the nearest safe point on the rival's exposed trail (static recorded point,
+          // away from their head/other enemies where possible) instead of chasing their moving head.
+          const ip = this._botInterceptPoint(b, e);
+          if (ip) { gx = ip.x; gy = ip.y; }
+          else { const nt = this._nearestOnTrail(b.x, b.y, e.trail, e); gx = nt.x; gy = nt.y; }
           hasGoal = true;
         }
+      } else if (ai.mode === 'guard') {
+        const gd = hypot(ai.guardX - b.x, ai.guardY - b.y);
+        if (gd < 20) {
+          if (!ai.guardDefend) { ai.mode = onHomeNow ? 'rest' : 'land'; ai.thinkT = 0; }
+          inp.x = 0; inp.y = 0; inp.dash = false; break;
+        }
+        gx = ai.guardX; gy = ai.guardY; hasGoal = true;
       } else if (ai.mode === 'expand') {
         if (ai.wps && ai.wp < ai.wps.length) {
           const w = ai.wps[ai.wp];
@@ -2476,6 +2779,19 @@ export class Sim {
       if (v) {
         v.lostTo[my] = (v.lostTo[my] || 0) + cnt;
         v._grudgeIdx = my; v._grudgeT = this.time + 30;
+        // Remember important lost cells near our capital so the bot can reclaim them safely later.
+        const lostArr = lostCellsBy.get(vIdx);
+        if (v.alive && lostArr && lostArr.length) {
+          const stride = Math.max(1, Math.floor(lostArr.length / 48));
+          for (let k = 0; k < lostArr.length; k += stride) {
+            const gi = lostArr[k], gx = gi % N, gy = (gi / N) | 0;
+            const sx = cellX(gx), sy = cellY(gy);
+            if (hypot(sx - v.capX, sy - v.capY) <= 420) {
+              v._lostSpots.push({ x: sx, y: sy, t: this.time });
+              if (v._lostSpots.length > 12) v._lostSpots.shift();
+            }
+          }
+        }
       }
       if (!topVictim || cnt > topVictim.cells) {
         topVictim = { id: v ? v.id : null, name: v ? v.name : '', country: v ? v.country : '', cells: cnt, reclaimed };
@@ -2490,6 +2806,9 @@ export class Sim {
     for (const vIdx of lostBy.keys()) {
       const v = this.players[vIdx - 1];
       if (v) v.cells = this.counts[vIdx];
+    }
+    if (p._lostSpots && p._lostSpots.length) {
+      p._lostSpots = p._lostSpots.filter((s) => this.time - s.t <= 60 && this._ownerAt(s.x, s.y) !== p.idx);
     }
     const gain = Math.min(TUNING.CLAIM_ENERGY_CAP, cells * TUNING.CLAIM_ENERGY_PER_CELL * (p.overdrive > 0 ? 1.2 : 1));
     p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + gain);
@@ -2542,6 +2861,7 @@ export class Sim {
       // Let a recalled bot regroup defensively before risking another loop (no suicide loops).
       p.bot.cautionUntil = this.time + 2.4;
       p.bot.mode = 'home'; p.bot.planActive = false; p.bot.wps = null; p.bot.home = null; p.bot.homeT = 0;
+      p.bot.defendCut = false; p.bot.guardDefend = false;
     }
     this.emit({
       type: 'cut', id: p.id, by: by ? by.id : null, x: p.x, y: p.y, cause, energy: Math.round(pen),
