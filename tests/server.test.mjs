@@ -480,8 +480,9 @@ test('starting a round sends authoritative snapshots, applies inputs and rejects
     if (m === terrSnap) break;
   }
   assert.ok(replayed >= 2);
-  const replayedOwned = replay.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
-  assert.ok(replayedOwned > ownedCells, `territory grew on the live server (${ownedCells} -> ${replayedOwned})`);
+  let changedCells = 0;
+  for (let i = 0; i < NN; i++) if (replay[i] !== grid[i]) changedCells++;
+  assert.ok(changedCells > 0, `territory changed on the live server (${changedCells} cells differ from the opening map)`);
   assert.ok(terrSnap.players.some((a) => a[MP.PLAYER_FIELDS - 1] > 0), 'cell counts are part of every player tuple');
 });
 

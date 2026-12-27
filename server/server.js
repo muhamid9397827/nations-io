@@ -302,19 +302,17 @@ export function createGameServer(options = {}) {
     for (const id of [...sent.keys()]) if (!current.has(id)) { orbsR.push(id); sent.delete(id); }
   }
 
-  /* Territory delta: flat [cellIndex, ownerCode, ...] pairs for cells whose owner changed. */
+  /* Territory delta: flat [cellIndex, ownerCode, ...] pairs for cells whose owner changed
+   * since the last snapshot. The simulation records every owner change in `sim.changed`,
+   * so even a 2.56-million-cell world costs only O(changed cells) per snapshot. */
   function diffTerritory(room, out) {
-    const sim = room.sim;
-    const cur = sim.owner, sent = room.terrSent;
-    let dirty = false;
-    for (let i = 0; i < cur.length; i++) {
-      if (cur[i] !== sent[i]) {
-        out.push(i, cur[i]);
-        sent[i] = cur[i];
-        dirty = true;
-      }
+    const sim = room.sim, cur = sim.owner, sent = room.terrSent;
+    for (const i of sim.changed) {
+      const v = cur[i];
+      if (sent[i] !== v) { out.push(i, v); sent[i] = v; }
     }
-    return dirty;
+    sim.changed.clear();
+    return out.length > 0;
   }
 
   /* Trails for rendering: { playerId: [x0,y0,x1,y1,...] } sampled every third point. */
@@ -357,6 +355,7 @@ export function createGameServer(options = {}) {
       msg.gridN = GRID.N;
       room.orbsSent = new Map(sim.orbs.map((o) => [o.id, { x: o.x, y: o.y, lifeQ: o.temp ? Math.ceil(o.life * 4) : 0, type: o.type }]));
       room.terrSent = sim.owner.slice();
+      sim.changed.clear();
     } else {
       const ev = room.evQueue; room.evQueue = [];
       if (ev.length) msg.ev = ev;

@@ -25,8 +25,8 @@ export const BOT_NAMES = [
   'Idris', 'Sera', 'Adel', 'Lamar', 'Hadi', 'Jana', 'Qasim', 'Dalia', 'Amir', 'Farah', 'Sultan', 'Zina',
 ];
 
-/* Territory grid: 24px cells over a huge 19200×19200 world centred on (0, 0) — 5× wider than v3. */
-export const GRID = { N: 800, CELL: 24, HALF: 9600, SIZE: 19200 };
+/* Territory grid: fine 12px cells over a huge 19200×19200 world centred on (0, 0) — 5× wider than v3. */
+export const GRID = { N: 1600, CELL: 12, HALF: 9600, SIZE: 19200 };
 
 export const TUNING = {
   MAX_ENERGY: 180,
@@ -45,18 +45,19 @@ export const TUNING = {
   TRAIL_WIDTH: 9,
   CUT_DIST: 17,
   CLAIM_MIN_LEN: 46,
-  CLAIM_ENERGY_PER_CELL: 0.45,
+  CLAIM_ENERGY_PER_CELL: 0.16,
   CLAIM_ENERGY_CAP: 48,
   CELL_DRAIN: 2.2,
   HOME_REGEN: 6.0,
   CUT_PENALTY: 0.18,
   RECALL_LOCK: 0.5,
-  HOME_HALF: 4, // starting plot: 8×8 cells
+  HOME_HALF: 8, // starting plot: 16×16 fine cells = 192 px
   HOME_SPREAD: 1700, // every flag starts in the central battle region; the rest is open frontier
   START_RADIUS: 9000,
   MIN_RADIUS: 2200,
   EDGE_WARN: 300, // world px before the storm edge where the warning visuals begin
-  SHRINK_TIME: 175,
+  SHRINK_START: 118, // the ring stays wide open for the first two thirds of the round…
+  SHRINK_TIME: 186, // …then closes calmly until this moment (round ends at 190 s)
   END_TIME: 190,
   METEOR_DAMAGE: 14,
   METEOR_CRATER: 0.7,
@@ -81,7 +82,7 @@ export const TWISTS = {
   swiftBlades: { dashCost: 9, dashCd: 0.95, color: '#6ee7ff' },
   fortress: { shieldTime: 3.7, shieldCost: 15, color: '#a5b4fc' },
   goldenHour: { goldChance: 0.22, powerEvery: 0.6, color: '#ffd166' },
-  tightArena: { startRadius: 7800, shrinkTime: 150, color: '#ff8a8a' },
+  tightArena: { startRadius: 7800, shrinkStart: 106, shrinkTime: 178, color: '#ff8a8a' },
   giants: { startEnergy: 90, color: '#f0abfc' },
   meteorSeason: { eventEvery: 0.62, meteorCount: 2, color: '#ff9f43' },
 };
@@ -90,8 +91,8 @@ export const TWIST_KEYS = Object.keys(TWISTS);
 export const DIFFICULTY = {
   easy: { reaction: 0.55, aggression: 0.35, shieldSkill: 0.3, prediction: 0.15, dashSkill: 0.4, edgeCare: 0.72, reach: 165, greed: 125, label: 'Easy' },
   normal: { reaction: 0.32, aggression: 0.58, shieldSkill: 0.58, prediction: 0.4, dashSkill: 0.62, edgeCare: 0.86, reach: 215, greed: 160, label: 'Normal' },
-  hard: { reaction: 0.16, aggression: 0.8, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1.0, reach: 265, greed: 200, label: 'Hard' },
-  insane: { reaction: 0.075, aggression: 0.92, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1.06, reach: 315, greed: 240, label: 'Insane' },
+  hard: { reaction: 0.16, aggression: 0.8, shieldSkill: 0.84, prediction: 0.68, dashSkill: 0.82, edgeCare: 1.0, reach: 282, greed: 212, label: 'Hard' },
+  insane: { reaction: 0.075, aggression: 0.92, shieldSkill: 0.96, prediction: 0.9, dashSkill: 0.94, edgeCare: 1.06, reach: 332, greed: 252, label: 'Insane' },
 };
 
 const BOT_PROFILES = ['raider', 'tactician', 'gardener', 'survivor', 'trickster'];
@@ -102,20 +103,10 @@ const CELL = GRID.CELL;
 const HALF = GRID.HALF;
 const NN = N * N;
 
-const CELL_X = new Float32Array(NN);
-const CELL_Y = new Float32Array(NN);
-const CELL_DIST = new Float32Array(NN);
-for (let gy = 0; gy < N; gy++) {
-  for (let gx = 0; gx < N; gx++) {
-    const i = gy * N + gx;
-    const x = (gx + 0.5) * CELL - HALF;
-    const y = (gy + 0.5) * CELL - HALF;
-    CELL_X[i] = x; CELL_Y[i] = y; CELL_DIST[i] = Math.hypot(x, y);
-  }
-}
-
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const hypot = Math.hypot;
+const cellX = (gx) => (gx + 0.5) * CELL - HALF;
+const cellY = (gy) => (gy + 0.5) * CELL - HALF;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -145,6 +136,7 @@ export class Sim {
     this.endOnHumanDeath = opts.endOnHumanDeath ?? (this.humans.length === 1 && this.botCount > 0);
 
     this.startRadius = this.twist.startRadius || TUNING.START_RADIUS;
+    this.shrinkStart = this.twist.shrinkStart ?? TUNING.SHRINK_START;
     this.shrinkTime = this.twist.shrinkTime || TUNING.SHRINK_TIME;
     this.time = 0;
     this.extraShrink = 0;
@@ -170,17 +162,29 @@ export class Sim {
     // Territory state: owner[i] = player.idx (1-based) or 0 for neutral.
     this.owner = new Int16Array(NN);
     this.counts = new Int32Array(this.humans.length + this.botCount + 1);
-    // Claim stamps (no per-claim clearing of huge arrays) and a reusable BFS queue.
-    this._seenStamp = new Uint32Array(NN);
-    this._trailStamp = new Uint32Array(NN);
+    // Claim stamps (16-bit, wrap-reset) and an on-demand BFS queue — no per-claim clearing of huge arrays.
+    this._seenStamp = new Uint16Array(NN);
+    this._trailStamp = new Uint16Array(NN);
     this._stamp = 0;
-    this._queue = new Int32Array(NN);
+    this._queue = null;
     this._erodeT = 0;
     this.mapCells = 0;
+    // Cells whose owner changed since the last network snapshot (drained by the server).
+    this.changed = new Set();
 
     this._createPlayers();
     this._placeHomes();
-    for (let i = 0; i < NN; i++) if (CELL_DIST[i] <= this.startRadius) this.mapCells++;
+    const r0 = this.startRadius, r0sq = r0 * r0;
+    let mapCells = 0;
+    for (let gy = 0; gy < N; gy++) {
+      const y = cellY(gy), y2 = y * y;
+      if (y2 > r0sq) continue;
+      for (let gx = 0; gx < N; gx++) {
+        const x = cellX(gx);
+        if (x * x + y2 <= r0sq) mapCells++;
+      }
+    }
+    this.mapCells = mapCells;
     this._refreshShares();
     this._seedOrbs();
     this._setupBots();
@@ -255,12 +259,12 @@ export class Sim {
     const spacing = Math.min(330, Math.max(150, homeSpread * 0.2));
     const maxCenter = Math.max(60, homeSpread - CELL * half);
     const claimSquare = (p, gx0, gy0) => {
+      const square = half * 2;
       let sx = 0, sy = 0, count = 0;
-      for (let dy = 0; dy < half * 2; dy++) {
-        for (let dx = 0; dx < half * 2; dx++) {
-          const i = (gy0 + dy) * N + (gx0 + dx);
-          this.owner[i] = p.idx;
-          sx += CELL_X[i]; sy += CELL_Y[i]; count++;
+      for (let dy = 0; dy < square; dy++) {
+        for (let dx = 0; dx < square; dx++) {
+          this.owner[(gy0 + dy) * N + (gx0 + dx)] = p.idx;
+          sx += cellX(gx0 + dx); sy += cellY(gy0 + dy); count++;
         }
       }
       this.counts[p.idx] = count;
@@ -271,11 +275,16 @@ export class Sim {
       placed.push({ x: p.x, y: p.y });
     };
     const squareFits = (gx0, gy0) => {
-      if (gx0 < 1 || gy0 < 1 || gx0 + half * 2 >= N || gy0 + half * 2 >= N) return false;
-      for (let dy = 0; dy < half * 2; dy++) {
-        for (let dx = 0; dx < half * 2; dx++) {
+      const square = half * 2;
+      if (gx0 < 1 || gy0 < 1 || gx0 + square >= N || gy0 + square >= N) return false;
+      const maxD = this.startRadius - 2;
+      for (let dy = 0; dy < square; dy++) {
+        const y = cellY(gy0 + dy);
+        for (let dx = 0; dx < square; dx++) {
           const i = (gy0 + dy) * N + (gx0 + dx);
-          if (CELL_DIST[i] > this.startRadius - 2 || this.owner[i] !== 0) return false;
+          if (this.owner[i] !== 0) return false;
+          const x = cellX(gx0 + dx);
+          if (Math.sqrt(x * x + y * y) > maxD) return false;
         }
       }
       return true;
@@ -359,7 +368,7 @@ export class Sim {
     let pt = null;
     for (let attempt = 0; attempt < 7; attempt++) {
       const cand = this._orbPoint(maxR);
-      if (CELL_DIST[this._clampCell(cand.x, cand.y)] > this.radius) continue;
+      if (Math.hypot(cand.x, cand.y) > this.radius) continue;
       const ow = this._ownerAt(cand.x, cand.y);
       if (ow === 0 || attempt >= 4) { pt = cand; if (ow === 0) break; }
     }
@@ -461,7 +470,7 @@ export class Sim {
     return { x: bx, y: by, d: Math.sqrt(best) };
   }
 
-  _nearestOwnCell(b, x, y, maxRing = 44) {
+  _nearestOwnCell(b, x, y, maxRing = 72) {
     const cx = clamp(Math.floor((x + HALF) / CELL), 0, N - 1);
     const cy = clamp(Math.floor((y + HALF) / CELL), 0, N - 1);
     for (let r = 0; r <= maxRing; r++) {
@@ -469,18 +478,19 @@ export class Sim {
       for (let dy = -r; dy <= r; dy++) {
         const gy = cy + dy;
         if (gy < 0 || gy >= N) continue;
+        const yy = cellY(gy) - y;
         for (let dx = -r; dx <= r; dx++) {
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
           const gx = cx + dx;
           if (gx < 0 || gx >= N) continue;
           const i = gy * N + gx;
           if (this.owner[i] !== b.idx) continue;
-          const ddx = CELL_X[i] - x, ddy = CELL_Y[i] - y;
-          const d = ddx * ddx + ddy * ddy;
+          const xx = cellX(gx) - x;
+          const d = xx * xx + yy * yy;
           if (d < bd) { bd = d; best = i; }
         }
       }
-      if (best >= 0) return { x: CELL_X[best], y: CELL_Y[best], found: true, d: Math.sqrt(bd) };
+      if (best >= 0) return { x: cellX(best % N), y: cellY((best / N) | 0), found: true, d: Math.sqrt(bd) };
     }
     return { x: 0, y: 0, found: false, d: 1e9 };
   }
@@ -491,6 +501,8 @@ export class Sim {
     const widthMax = ai.greed * (0.82 + this.rng() * 0.4);
     const energyScale = clamp(b.energy / 48, 0.6, 1.2);
     const enemyWeight = ai.profile === 'raider' ? 0.9 : ai.aggression > 0.72 ? 0.65 : 0.35;
+    const NPTS = 5;
+    const PHIS = [Math.PI / 6, Math.PI / 3, Math.PI / 2, (2 * Math.PI) / 3, (5 * Math.PI) / 6];
     let best = null, bestScore = -1e9;
     const baseA = this.rng() * Math.PI * 2;
     const CAND = 12;
@@ -506,50 +518,58 @@ export class Sim {
         bd = s;
       }
       if (bd >= 560) bd = 90;
-      const D = (bd + depthMax * energyScale) * (0.82 + this.rng() * 0.3);
+      const D = depthMax * energyScale * (0.82 + this.rng() * 0.3);
       const W = widthMax * energyScale * (0.82 + this.rng() * 0.3);
       const side = k % 2 === 0 ? 1 : -1;
-      const P1 = { x: b.x + dirX * D, y: b.y + dirY * D };
-      const P2 = { x: P1.x + perpX * W * side, y: P1.y + perpY * W * side };
-      if (hypot(P1.x, P1.y) > R - 44 || hypot(P2.x, P2.y) > R - 44) continue;
-      if (Math.abs(P1.x) > HALF - 26 || Math.abs(P1.y) > HALF - 26 || Math.abs(P2.x) > HALF - 26 || Math.abs(P2.y) > HALF - 26) continue;
+      // A rounded arc (half-ellipse sweep) instead of a sharp triangle: bots paint curved shapes.
+      const arcPoint = (phi, rho = 1) => {
+        const fwd = bd + D * Math.sin(phi) * 0.92 * rho;
+        const lat = W * (1 - Math.cos(phi)) * 0.5 * rho * side;
+        return { x: b.x + dirX * fwd + perpX * lat, y: b.y + dirY * fwd + perpY * lat };
+      };
+      const wps = [];
+      let ok = true;
+      for (let i = 1; i <= NPTS; i++) {
+        const wp = arcPoint(i * Math.PI / NPTS);
+        if (hypot(wp.x, wp.y) > R - 44 || Math.abs(wp.x) > HALF - 26 || Math.abs(wp.y) > HALF - 26) { ok = false; break; }
+        wps.push(wp);
+      }
+      if (!ok) continue;
+      const M = arcPoint(Math.PI / 2), E = wps[wps.length - 1];
       let neutral = 0, own = 0, enemy = 0, outside = 0;
-      const S = 4;
-      for (let u = 0; u <= S; u++) {
-        for (let v = 0; v <= S - u; v++) {
-          const w = S - u - v;
-          const px = (b.x * w + P1.x * u + P2.x * v) / S;
-          const py = (b.y * w + P1.y * u + P2.y * v) / S;
-          if (hypot(px, py) > R - 26) { outside++; continue; }
-          const ow = this._ownerAt(px, py);
+      for (let ri = 0; ri < 3; ri++) {
+        const rho = (ri + 1) / 3;
+        for (const phi of PHIS) {
+          const px = arcPoint(phi, rho);
+          if (hypot(px.x, px.y) > R - 26) { outside++; continue; }
+          const ow = this._ownerAt(px.x, px.y);
           if (ow === b.idx) own++;
           else if (ow > 0) enemy++;
           else neutral++;
         }
       }
       const gain = neutral + enemy * enemyWeight;
-      if (gain < 2.5) continue;
-      let score = gain - own * 0.55 - outside * 4 + (D + W * 0.4) * 0.012;
+      if (gain < 4) continue;
+      let score = gain - own * 0.55 - outside * 4 + (D * 0.8 + W * 0.5) * 0.012;
       if (enemy > neutral && b.energy < 35) score -= 4;
       // Mild preference for loops nearer the middle (land on the rim gets eroded).
-      score -= (hypot(b.x, b.y) + hypot(P1.x, P1.y) + hypot(P2.x, P2.y)) / (R * 14);
+      score -= (hypot(b.x, b.y) + hypot(M.x, M.y) + hypot(E.x, E.y)) / (R * 14);
       // Cautious bots keep their loop a little away from roaming rivals.
       const wary = (3.2 - ai.aggression * 2.4) * (0.5 + ai.prediction * 0.5);
       if (wary > 0.2) {
         for (const e of this.players) {
           if (!e.alive || e === b) continue;
           if (Math.abs(e.x - b.x) > 760 && Math.abs(e.y - b.y) > 760) continue;
-          const d1 = hypot(e.x - P1.x, e.y - P1.y), d2 = hypot(e.x - P2.x, e.y - P2.y);
-          const de = Math.min(d1, d2);
+          const de = Math.min(hypot(e.x - M.x, e.y - M.y), hypot(e.x - E.x, e.y - E.y));
           if (de < 190) score -= (1 - de / 190) * wary * (e.trail.length > 0 ? 1 : 0.55);
         }
       }
-      if (score > bestScore) { bestScore = score; best = { P1, P2, D, W, gain }; }
+      if (score > bestScore) { bestScore = score; best = { wps, D, W, gain }; }
     }
     if (!best) return null;
-    const maxTrailT = 7.2 + ai.edgeCare * 2.8 + (ai.reach > 250 ? 1.4 : 0);
-    const budget = Math.min(2800, (880 + ai.edgeCare * 900) * energyScale + best.D * 0.45 + best.W * 0.28);
-    return { wps: [best.P1, best.P2], budget, maxTrailT };
+    const maxTrailT = 7.6 + ai.edgeCare * 2.9 + (ai.reach > 250 ? 1.5 : 0);
+    const budget = Math.min(3000, (880 + ai.edgeCare * 900) * energyScale + best.D * 0.55 + best.W * 0.45);
+    return { wps: best.wps, budget, maxTrailT };
   }
 
   _botThink(b, R) {
@@ -603,12 +623,12 @@ export class Sim {
         ai.planActive = false; ai.mode = 'land'; ai.wps = null;
       }
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
-      if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; return; }
+      if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
       // A rival lurking right next to our land: wait on home land instead of stepping out.
       for (const e of this.players) {
         if (!e.alive || e === b) continue;
         if (Math.abs(e.x - b.x) < 140 && Math.abs(e.y - b.y) < 140 && hypot(e.x - b.x, e.y - b.y) < 140) {
-          ai.mode = 'rest'; ai.planActive = false; return;
+          ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; ai.home = null; ai.homeT = 0; return;
         }
       }
 
@@ -638,7 +658,7 @@ export class Sim {
         ai.mode = 'expand'; ai.wps = plan.wps; ai.wp = 0; ai.planActive = true;
         ai.trailBudget = plan.budget; ai.maxTrailT = plan.maxTrailT;
       } else {
-        ai.mode = 'rest'; ai.planActive = false;
+        ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0;
       }
     }
   }
@@ -728,13 +748,15 @@ export class Sim {
         if (ai.home && ai.home.found) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
         else { gx = 0; gy = 0; hasGoal = true; }
       } else if (!hasGoal && ai.mode === 'rest') {
+        // Hover gently inside the current owned cell (never wander off home land).
         ai.homeT -= dt;
-        if (ai.homeT <= 0 || !ai.home) { ai.homeT = 0.3; ai.home = this._nearestOwnCell(b, b.x, b.y); }
-        if (ai.home && ai.home.found && ai.home.d > 2) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
-        else {
-          const a = this.time * 0.55 + b.idx * 1.7;
-          gx = b.x + Math.cos(a) * 45; gy = b.y + Math.sin(a) * 45; hasGoal = true;
+        if (ai.homeT <= 0 || ai.home == null) {
+          ai.homeT = 1.0;
+          const h = this._nearestOwnCell(b, b.x, b.y, 8);
+          ai.home = { x: h.found ? h.x : b.x, y: h.found ? h.y : b.y, found: true, d: 0 };
         }
+        const a = this.time * 0.8 + b.idx * 1.7;
+        gx = ai.home.x + Math.cos(a) * 10; gy = ai.home.y + Math.sin(a) * 10; hasGoal = true;
       }
     }
 
@@ -786,9 +808,11 @@ export class Sim {
     if (p) p.autoPilot = !!on;
   }
 
+  /* The ring stays wide open for the first two thirds of the round, then closes calmly to MIN_RADIUS. */
   radiusAt(t = this.time) {
-    const f = clamp(1 - t / this.shrinkTime, 0, 1);
-    return Math.max(TUNING.MIN_RADIUS * 0.7, TUNING.MIN_RADIUS + (this.startRadius - TUNING.MIN_RADIUS) * Math.pow(f, 1.15) - this.extraShrink);
+    const span = Math.max(1, this.shrinkTime - this.shrinkStart);
+    const f = clamp(1 - (t - this.shrinkStart) / span, 0, 1);
+    return Math.max(TUNING.MIN_RADIUS * 0.7, TUNING.MIN_RADIUS + (this.startRadius - TUNING.MIN_RADIUS) * Math.pow(f, 1.18) - this.extraShrink);
   }
 
   /* Share of all claimed land held by each flag; maxShare remembers the best moment. */
@@ -935,6 +959,8 @@ export class Sim {
       this._erodeT = 0;
       this._erodeStorm(R);
     }
+    // Solo/local runs never drain the network change set; keep its memory bounded.
+    if (this.changed.size > 30000) this.changed.clear();
 
     // Alive count and round end.
     const alive = this.players.filter((p) => p.alive);
@@ -1012,17 +1038,21 @@ export class Sim {
   _claim(p, selfClose = false) {
     const trail = p.trail;
     if (p.trailLen < TUNING.CLAIM_MIN_LEN || trail.length < 2) { this._clearTrail(p); return; }
-    const o = this.owner, my = p.idx, R = this.radius;
+    const o = this.owner, my = p.idx, R = this.radius, R2 = R * R, Rlim2 = (R - 2) * (R - 2);
     let stamp = ++this._stamp;
-    if (stamp >= 0xfffffffe) { this._seenStamp.fill(0); this._trailStamp.fill(0); this._stamp = 1; stamp = 1; }
-    const seen = this._seenStamp, tmark = this._trailStamp, q = this._queue;
+    if (stamp > 65534) { this._seenStamp.fill(0); this._trailStamp.fill(0); this._stamp = 1; stamp = 1; }
+    const seen = this._seenStamp, tmark = this._trailStamp;
     // Only the loop's bounding box (plus a small margin) needs to be flooded — O(loop), not O(map).
-    const pad = 5;
+    const pad = 6;
     const gx0 = clamp(Math.floor((p.trailMinX + HALF) / CELL) - pad, 0, N - 1);
     const gx1 = clamp(Math.floor((p.trailMaxX + HALF) / CELL) + pad, 0, N - 1);
     const gy0 = clamp(Math.floor((p.trailMinY + HALF) / CELL) - pad, 0, N - 1);
     const gy1 = clamp(Math.floor((p.trailMaxY + HALF) / CELL) + pad, 0, N - 1);
-    // Rasterise our trail onto the grid.
+    const bw = gx1 - gx0 + 1, bh = gy1 - gy0 + 1;
+    const need = bw * bh;
+    if (!this._queue || this._queue.length < need) this._queue = new Int32Array(Math.max(need, 8192));
+    const q = this._queue;
+    // Rasterise our trail onto the fine grid.
     const trailCells = [];
     const mark = (x, y) => {
       const gx = Math.floor((x + HALF) / CELL), gy = Math.floor((y + HALF) / CELL);
@@ -1044,9 +1074,13 @@ export class Sim {
     const push = (i) => { if (seen[i] !== stamp && o[i] !== my && tmark[i] !== stamp) { seen[i] = stamp; q[tail++] = i; } };
     for (let gy = gy0; gy <= gy1; gy++) {
       const row = gy * N;
+      const y = cellY(gy);
+      const onBorderRow = gy === gy0 || gy === gy1;
       for (let gx = gx0; gx <= gx1; gx++) {
         const i = row + gx;
-        if (gx === gx0 || gx === gx1 || gy === gy0 || gy === gy1 || CELL_DIST[i] > R + CELL * 0.5) push(i);
+        if (onBorderRow || gx === gx0 || gx === gx1) { push(i); continue; }
+        const x = cellX(gx);
+        if (x * x + y * y > R2 + R * CELL) push(i);
       }
     }
     while (head < tail) {
@@ -1062,35 +1096,46 @@ export class Sim {
     const lostBy = new Map();
     for (let gy = gy0; gy <= gy1; gy++) {
       const row = gy * N;
+      const y = cellY(gy);
       for (let gx = gx0; gx <= gx1; gx++) {
         const i = row + gx;
         if (seen[i] === stamp || o[i] === my || tmark[i] === stamp) continue;
-        if (CELL_DIST[i] > R - 2) continue;
+        const x = cellX(gx);
+        if (x * x + y * y > Rlim2) continue;
         gained.push(i);
         if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
       }
     }
+    // The trail itself always becomes land: the new shape follows your drawn path exactly,
+    // and a self-closing circle stays connected to the old country through this corridor.
+    for (const i of trailCells) {
+      if (o[i] === my) continue;
+      const gx = i % N, gy = (i / N) | 0;
+      const x = cellX(gx), y = cellY(gy);
+      if (x * x + y * y > Rlim2) continue;
+      gained.push(i);
+      if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
+    }
     if (selfClose) {
-      // Turn the trail itself into a 1-cell corridor so the new circle stays attached to the old country.
-      for (const i of trailCells) {
-        if (o[i] === my || CELL_DIST[i] > R - 2) continue;
-        gained.push(i);
-        if (o[i] > 0) lostBy.set(o[i], (lostBy.get(o[i]) || 0) + 1);
-      }
       const hi = this._clampCell(p.x, p.y);
-      if (tmark[hi] !== stamp && o[hi] !== my && CELL_DIST[hi] <= R - 2) {
-        gained.push(hi);
-        if (o[hi] > 0) lostBy.set(o[hi], (lostBy.get(o[hi]) || 0) + 1);
+      if (tmark[hi] !== stamp && o[hi] !== my) {
+        const x = cellX(hi % N), y = cellY((hi / N) | 0);
+        if (x * x + y * y <= Rlim2) {
+          gained.push(hi);
+          if (o[hi] > 0) lostBy.set(o[hi], (lostBy.get(o[hi]) || 0) + 1);
+        }
       }
     }
     const cells = gained.length;
     if (cells === 0) { this._clearTrail(p); return; }
     let stolen = 0;
+    const changed = this.changed;
     for (const i of gained) {
       const prevOwner = o[i];
       if (prevOwner > 0) { this.counts[prevOwner]--; stolen++; }
       o[i] = my;
       this.counts[my]++;
+      changed.add(i);
     }
     p.cells = this.counts[my];
     p.cellsClaimed += cells;
@@ -1103,9 +1148,9 @@ export class Sim {
     const gain = Math.min(TUNING.CLAIM_ENERGY_CAP, cells * TUNING.CLAIM_ENERGY_PER_CELL * (p.overdrive > 0 ? 1.2 : 1));
     p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + gain);
     if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
-    const ns = Math.min(40, cells);
+    const ns = Math.min(48, cells);
     let cx = 0, cy = 0;
-    for (let i = 0; i < ns; i++) { cx += CELL_X[gained[i]]; cy += CELL_Y[gained[i]]; }
+    for (let i = 0; i < ns; i++) { const gi = gained[i]; cx += cellX(gi % N); cy += cellY((gi / N) | 0); }
     this.emit({ type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns, self: selfClose ? 1 : 0 });
     p._idleX = p.x; p._idleY = p.y;
     this._clearTrail(p);
@@ -1258,7 +1303,7 @@ export class Sim {
     }
     if (ev.type === 'collapse') {
       if (this.radiusAt(this.time) > 1700) {
-        this.extraShrink = Math.min(this.startRadius * 0.82, this.extraShrink + 45 * dt);
+        this.extraShrink = Math.min(this.startRadius * 0.82, this.extraShrink + 34 * dt);
       }
     }
     if (ev.t >= ev.dur) {
@@ -1332,7 +1377,7 @@ export class Sim {
         for (let k = 0; k < 8; k++) {
           const j = Math.floor(this.rng() * this.orbs.length);
           if (this.orbs[j].temp) continue;
-          const d = CELL_DIST[this._clampCell(this.orbs[j].x, this.orbs[j].y)];
+          const d = hypot(this.orbs[j].x, this.orbs[j].y);
           if (d > far) { far = d; idx = j; }
         }
         if (idx < 0) break;
@@ -1361,7 +1406,7 @@ export class Sim {
           if (cwo > 0 && cwo !== p.idx) continue; // don't steal orbs from inside walled land
           const pull = (1 - dd / magnetR) * 330 * dt;
           const nx = o.x + (dx / dd) * pull, ny = o.y + (dy / dd) * pull;
-          if (CELL_DIST[this._clampCell(nx, ny)] <= R) { o.x = nx; o.y = ny; }
+          if (Math.hypot(nx, ny) <= R) { o.x = nx; o.y = ny; }
         }
       }
     }
@@ -1440,14 +1485,23 @@ export class Sim {
   }
 
   _erodeStorm(R) {
-    const o = this.owner;
+    const o = this.owner, changed = this.changed;
     const lost = new Map();
-    for (let i = 0; i < NN; i++) {
-      const ow = o[i];
-      if (ow > 0 && CELL_DIST[i] > R) {
-        o[i] = 0;
-        this.counts[ow]--;
-        lost.set(ow, (lost.get(ow) || 0) + 1);
+    const R2 = R * R;
+    for (let gy = 0; gy < N; gy++) {
+      const y = cellY(gy), y2 = y * y;
+      const row = gy * N;
+      for (let gx = 0; gx < N; gx++) {
+        const i = row + gx;
+        const ow = o[i];
+        if (ow === 0) continue;
+        const x = cellX(gx);
+        if (x * x + y2 > R2) {
+          o[i] = 0;
+          this.counts[ow]--;
+          lost.set(ow, (lost.get(ow) || 0) + 1);
+          changed.add(i);
+        }
       }
     }
     if (!lost.size) return;
@@ -1464,18 +1518,26 @@ export class Sim {
   }
 
   _blast(x, y, r, attacker, cause = 'meteor') {
-    const o = this.owner;
+    const o = this.owner, changed = this.changed;
     const r2 = r * r;
     const lost = new Map();
-    for (let i = 0; i < NN; i++) {
-      const ow = o[i];
-      if (ow <= 0) continue;
-      const dx = CELL_X[i] - x, dy = CELL_Y[i] - y;
-      if (dx * dx + dy * dy > r2) continue;
-      o[i] = 0;
-      this.counts[ow]--;
-      lost.set(ow, (lost.get(ow) || 0) + 1);
+    for (let gy = 0; gy < N; gy++) {
+      const dy = cellY(gy) - y, dy2 = dy * dy;
+      if (dy2 > r2) continue;
+      const row = gy * N;
+      for (let gx = 0; gx < N; gx++) {
+        const i = row + gx;
+        const ow = o[i];
+        if (ow === 0) continue;
+        const dx = cellX(gx) - x;
+        if (dx * dx + dy2 > r2) continue;
+        o[i] = 0;
+        this.counts[ow]--;
+        lost.set(ow, (lost.get(ow) || 0) + 1);
+        changed.add(i);
+      }
     }
+    if (!lost.size) return;
     for (const vIdx of lost.keys()) {
       const v = this.players[vIdx - 1];
       if (!v) continue;
@@ -1505,7 +1567,7 @@ export class Sim {
     this._clearTrail(victim);
     // Any land still registered to the victim becomes neutral.
     const o = this.owner;
-    for (let i = 0; i < NN; i++) if (o[i] === victim.idx) o[i] = 0;
+    for (let i = 0; i < NN; i++) if (o[i] === victim.idx) { o[i] = 0; this.changed.add(i); }
     this.counts[victim.idx] = 0;
     victim.cells = 0;
     if (attacker && attacker.alive && attacker !== victim) attacker.kills++;

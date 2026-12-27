@@ -12,7 +12,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 
 const GN = GRID.N, GCELL = GRID.CELL, GHALF = GRID.HALF, GSIZE = GRID.SIZE;
 /* One flag tile spans 6×4 land cells, so flag motifs line up with the grid. */
-const TILE_W = GCELL * 6, TILE_H = GCELL * 4;
+const TILE_W = GCELL * 12, TILE_H = GCELL * 8; // same 144×96 px flag motif on the fine 12 px grid
 
 export const THEMES = [
   {

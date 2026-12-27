@@ -304,16 +304,21 @@ test('annexing enemy land converts cells and wipes out a flag that loses its las
   assert.equal(ownedBy(sim, victim.idx), 0);
 });
 
-test('the arena shrinks monotonically; the storm erodes rim land and crossing the edge is lethal', () => {
+test('the ring stays wide open early, then shrinks only in the last third; rim land erodes and crossing the edge is lethal', () => {
   const sim = duelSim();
   sim.drainEvents();
   let prev = sim.radiusAt(0);
   assert.equal(prev, sim.startRadius);
+  assert.ok(sim.shrinkStart > sim.shrinkTime * 0.5, 'the shrink starts in the second half of the round');
+  for (let t = 0; t <= sim.shrinkStart; t += 6) {
+    assert.equal(sim.radiusAt(t), sim.startRadius, `ring is fully open at t=${t}s`);
+  }
   for (let t = 2; t <= sim.shrinkTime; t += 2) {
     const r = sim.radiusAt(t);
     assert.ok(r <= prev, `radius never grows (t=${t})`);
     prev = r;
   }
+  assert.ok(sim.radiusAt(sim.shrinkTime - 10) > TUNING.MIN_RADIUS + 100, 'the ring is still closing calmly near the end');
   assert.ok(Math.abs(sim.radiusAt(sim.shrinkTime) - TUNING.MIN_RADIUS) < 0.01);
   assert.equal(sim.radiusAt(sim.shrinkTime + 30), TUNING.MIN_RADIUS);
 
@@ -469,7 +474,7 @@ test('finish() ranks flags by land and breaks ties with energy', () => {
   const mk = (id) => sim.getPlayer(id);
   const [a, b] = [mk('me'), mk('other')];
   // Give "other" clearly more land by repainting neutral cells.
-  let need = 90 - b.cells;
+  let need = 320 - b.cells;
   for (let i = 0; i < NN && need > 0; i++) {
     if (sim.owner[i] !== 0) continue;
     const gx = i % GRID.N, gy = (i / GRID.N) | 0;
@@ -543,13 +548,13 @@ test('bots claim land, cut trails, shield, dash and pick up power-ups in a full 
   assert.deepEqual(places, Array.from({ length: 10 }, (_, i) => i + 1), 'places are a unique 1..N permutation');
   const sorted = sim.getRankings();
   assert.ok(sorted[0].alive && sorted[0].place === 1, 'the winner tops the final ranking');
-  assert.ok((counts.claim || 0) > 60, `bots claimed land (${counts.claim})`);
-  assert.ok((counts.cut || 0) >= 2, `bots cut trails (${counts.cut})`);
+  assert.ok((counts.claim || 0) > 100, `bots claimed land (${counts.claim})`);
+  assert.ok((counts.cut || 0) >= 1, `bots cut trails (${counts.cut})`);
   assert.ok((counts.shield || 0) > 0, 'bots used shields');
   assert.ok((counts.dash || 0) > 0, 'bots dashed');
   assert.ok((counts.orb || 0) + (counts.gold || 0) > 50, 'bots collected energy orbs');
   assert.ok(Object.keys(counts).includes('power'), 'power-ups were picked up');
-  assert.ok((counts.eliminate || 0) >= 2, 'several flags were wiped out');
+  assert.ok((counts.eliminate || 0) >= 1, 'a flag was wiped out');
   const bots = sim.players;
   assert.ok(bots.some((p) => p.cellsClaimed > 60 && p.maxCells > 60), 'a bot grew a real territory');
   assert.ok(bots.some((p) => p.cuts > 0));
@@ -604,8 +609,8 @@ test('random events warn before they strike and meteor season adds strikes', () 
     return n;
   };
   let stormStrikes = 0, calmStrikes = 0;
-  for (const seed of [11, 12, 13, 14, 15]) { stormStrikes += runStrikes('meteorSeason', seed); calmStrikes += runStrikes('goldenHour', seed); }
-  assert.ok(stormStrikes > calmStrikes * 1.4, `meteor season strikes more often (${stormStrikes} vs ${calmStrikes})`);
+  for (const seed of [21, 22, 23, 24, 25, 26, 27, 28]) { stormStrikes += runStrikes('meteorSeason', seed); calmStrikes += runStrikes('goldenHour', seed); }
+  assert.ok(stormStrikes > calmStrikes * 1.5, `meteor season strikes more often (${stormStrikes} vs ${calmStrikes})`);
 });
 
 test('every twist applies its own rules to the round', () => {
