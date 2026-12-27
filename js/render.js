@@ -11,10 +11,11 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 
 const GN = GRID.N, GCELL = GRID.CELL, GHALF = GRID.HALF, GSIZE = GRID.SIZE;
-/* One pattern tile = a 336×216 px patch of country-coloured cloth holding a single 144×96 px flag emblem.
- * Big tiles keep flags readable without machine-gunning the map with repeating flags. */
-const TILE_W = GCELL * 28, TILE_H = GCELL * 18;
-const EMBLEM_W = GCELL * 12, EMBLEM_H = GCELL * 8;
+/* The full-colour flag itself tiles the land, scaled 1.4× larger than the original
+ * 144×96 px motif to reduce repetition while keeping every flag's original colours. */
+const FLAG_TILE_SCALE = 1.4;
+const TILE_W = Math.round(GCELL * 12 * FLAG_TILE_SCALE);
+const TILE_H = Math.round(GCELL * 8 * FLAG_TILE_SCALE);
 
 export const THEMES = [
   {
@@ -342,38 +343,9 @@ export class Renderer {
     tile = document.createElement('canvas');
     tile.width = TILE_W; tile.height = TILE_H;
     const c = tile.getContext('2d');
-    const rgb = countryRgb(country);
-    const shade = (m, a = 1) => `rgba(${Math.min(255, Math.round(rgb[0] * m))}, ${Math.min(255, Math.round(rgb[1] * m))}, ${Math.min(255, Math.round(rgb[2] * m))}, ${a})`;
-    // 1) rich national-colour base with a diagonal sheen
-    const g = c.createLinearGradient(0, 0, TILE_W, TILE_H);
-    g.addColorStop(0, shade(0.5)); g.addColorStop(0.5, shade(0.74)); g.addColorStop(1, shade(0.44));
-    c.fillStyle = g; c.fillRect(0, 0, TILE_W, TILE_H);
-    // 2) subtle woven diagonal bands
-    c.save(); c.globalAlpha = 0.07; c.strokeStyle = '#ffffff'; c.lineWidth = 10;
-    for (let x = -TILE_H; x < TILE_W + TILE_H; x += 36) { c.beginPath(); c.moveTo(x, TILE_H); c.lineTo(x + TILE_H, 0); c.stroke(); }
-    c.restore();
-    // 3) soft vignette so the land reads as gently textured cloth, not flat colour
-    const vg = c.createRadialGradient(TILE_W / 2, TILE_H / 2, 10, TILE_W / 2, TILE_H / 2, TILE_W * 0.62);
-    vg.addColorStop(0, shade(1.15, 0.2)); vg.addColorStop(0.62, shade(0.9, 0)); vg.addColorStop(1, shade(0.3, 0.3));
-    c.fillStyle = vg; c.fillRect(0, 0, TILE_W, TILE_H);
-    // 4) one crisp flag emblem per tile
     const img = FLAG_IMAGES[country] || FLAG_IMAGES.sy;
-    const ex = (TILE_W - EMBLEM_W) / 2, ey = (TILE_H - EMBLEM_H) / 2, er = 10;
-    c.save();
-    c.shadowColor = 'rgba(0, 0, 0, 0.45)'; c.shadowBlur = 12; c.shadowOffsetY = 4;
-    roundRectPath(c, ex, ey, EMBLEM_W, EMBLEM_H, er);
-    c.fillStyle = 'rgba(6, 12, 24, 0.55)'; c.fill();
-    c.restore();
-    c.save();
-    roundRectPath(c, ex, ey, EMBLEM_W, EMBLEM_H, er); c.clip();
     c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
-    c.drawImage(img, ex, ey, EMBLEM_W, EMBLEM_H);
-    const gl = c.createLinearGradient(0, ey, 0, ey + EMBLEM_H);
-    gl.addColorStop(0, 'rgba(255,255,255,0.18)'); gl.addColorStop(0.45, 'rgba(255,255,255,0)'); gl.addColorStop(1, 'rgba(0,0,0,0.18)');
-    c.fillStyle = gl; c.fillRect(ex, ey, EMBLEM_W, EMBLEM_H);
-    c.restore();
-    roundRectPath(c, ex, ey, EMBLEM_W, EMBLEM_H, er);
-    c.strokeStyle = 'rgba(255, 255, 255, 0.82)'; c.lineWidth = 3; c.stroke();
+    c.drawImage(img, 0, 0, TILE_W, TILE_H);
     this._tiles.set(country, tile);
     return tile;
   }
@@ -436,59 +408,105 @@ export class Renderer {
       ctx.restore();
     }
 
-    // 2) crisp borders between different owners, batched per owner
-    const paths = new Map();
-    const selfPaths = new Map();
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gx = x0; gx <= x1; gx++) {
-        const i = gy * GN + gx;
-        const ow = owner[i];
-        if (ow <= 0) continue;
-        const right = gx + 1 >= GN ? 0 : owner[i + 1];
-        const down = gy + 1 >= GN ? 0 : owner[i + GN];
-        if (right === ow && down === ow) continue;
-        const px = gx * GCELL - GHALF, py = gy * GCELL - GHALF;
-        const isSelf = selfId != null && players[ow - 1] && String(players[ow - 1].id) === selfId;
-        const map = isSelf ? selfPaths : paths;
-        let buckets = map.get(ow);
-        if (!buckets) { buckets = { fill: new Path2D(), line: new Path2D() }; map.set(ow, buckets); }
-        const P = isSelf ? buckets.fill : buckets.line;
-        if (right !== ow) {
-          const X = w2sX(px + GCELL), Ya = w2sY(py), Yb = w2sY(py + GCELL);
-          P.moveTo(X, Ya); P.lineTo(X, Yb);
-        }
-        if (down !== ow) {
-          const Y = w2sY(py + GCELL), Xa = w2sX(px), Xb = w2sX(px + GCELL);
-          P.moveTo(Xa, Y); P.lineTo(Xb, Y);
-        }
+    // 2) continuous borders for every owner: trace boundary edges into chained paths so all
+    // four sides are outlined and corners join smoothly (no broken or dashed edges).
+    let selfOwner = 0;
+    if (selfId != null) {
+      for (let k = 0; k < players.length; k++) {
+        if (players[k] && String(players[k].id) === selfId) { selfOwner = k + 1; break; }
       }
     }
+    const VW = GN + 1;
+    const graphs = new Map();
+    const addEdge = (ow, ax, ay, bx, by) => {
+      let g = graphs.get(ow);
+      if (!g) { g = { ax: [], ay: [], bx: [], by: [], out: new Map(), done: [] }; graphs.set(ow, g); }
+      const idx = g.ax.length;
+      g.ax.push(ax); g.ay.push(ay); g.bx.push(bx); g.by.push(by); g.done.push(false);
+      const key = ay * VW + ax;
+      let list = g.out.get(key);
+      if (!list) { list = []; g.out.set(key, list); }
+      list.push(idx);
+    };
+    for (let gy = y0; gy <= y1; gy++) {
+      const row = gy * GN;
+      for (let gx = x0; gx <= x1; gx++) {
+        const i = row + gx;
+        const ow = owner[i];
+        if (ow <= 0) continue;
+        const up = gy > 0 ? owner[i - GN] : 0;
+        const down = gy + 1 < GN ? owner[i + GN] : 0;
+        const left = gx > 0 ? owner[i - 1] : 0;
+        const right = gx + 1 < GN ? owner[i + 1] : 0;
+        const mine = ow === selfOwner;
+        // Shared neutral/owner borders are drawn once; the local player's outline always includes all its sides.
+        if (up !== ow && (mine || up === 0 || ow < up)) addEdge(ow, gx, gy, gx + 1, gy);
+        if (right !== ow && (mine || right === 0 || ow < right)) addEdge(ow, gx + 1, gy, gx + 1, gy + 1);
+        if (down !== ow && (mine || down === 0 || ow < down)) addEdge(ow, gx + 1, gy + 1, gx, gy + 1);
+        if (left !== ow && (mine || left === 0 || ow < left)) addEdge(ow, gx, gy + 1, gx, gy);
+      }
+    }
+    const borderPaths = new Map();
+    const vx2s = (vx) => w2sX(vx * GCELL - GHALF);
+    const vy2s = (vy) => w2sY(vy * GCELL - GHALF);
+    for (const [ow, g] of graphs) {
+      const n = g.ax.length;
+      const path = new Path2D();
+      for (let i = 0; i < n; i++) {
+        if (g.done[i]) continue;
+        const startX = g.ax[i], startY = g.ay[i];
+        let cur = i, closed = false;
+        path.moveTo(vx2s(startX), vy2s(startY));
+        while (cur >= 0 && !g.done[cur]) {
+          g.done[cur] = true;
+          const nx = g.bx[cur], ny = g.by[cur];
+          path.lineTo(vx2s(nx), vy2s(ny));
+          if (nx === startX && ny === startY) { closed = true; break; }
+          const list = g.out.get(ny * VW + nx);
+          cur = -1;
+          if (list) {
+            for (let k = 0; k < list.length; k++) {
+              if (!g.done[list[k]]) { cur = list[k]; break; }
+            }
+          }
+        }
+        if (closed) path.closePath();
+      }
+      borderPaths.set(ow, path);
+    }
+    const selfPath = selfOwner ? borderPaths.get(selfOwner) : null;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     // dark halo for contrast over bright flags
     ctx.strokeStyle = 'rgba(3, 8, 18, 0.5)';
     ctx.lineWidth = 4.2;
-    for (const buckets of paths.values()) ctx.stroke(buckets.line);
-    for (const [ow, buckets] of paths) {
+    for (const [ow, path] of borderPaths) {
+      if (ow !== selfOwner) ctx.stroke(path);
+    }
+    for (const [ow, path] of borderPaths) {
+      if (ow === selfOwner) continue;
       const pl = players[ow - 1];
       ctx.strokeStyle = countryColor(pl ? pl.country : 'sy');
       ctx.lineWidth = 2.2;
-      ctx.stroke(buckets.line);
+      ctx.stroke(path);
     }
-    // own land: pulsing cyan glow + white core + marching dashes so your country is unmistakable
-    const time = scene.time || 0;
-    const pulse = 0.5 + 0.5 * Math.sin(time * 3.2);
-    ctx.strokeStyle = `rgba(125, 243, 255, ${0.32 + 0.22 * pulse})`;
-    ctx.lineWidth = 7.5 + 2.5 * pulse;
-    for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
-    ctx.strokeStyle = '#e9fdff';
-    ctx.lineWidth = 3;
-    for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
-    ctx.setLineDash([12, 16]); ctx.lineDashOffset = -time * 42;
-    ctx.strokeStyle = 'rgba(125, 243, 255, 0.95)';
-    ctx.lineWidth = 2.2;
-    for (const buckets of selfPaths.values()) ctx.stroke(buckets.fill);
-    ctx.setLineDash([]);
+    // own land: continuous pulsing cyan glow + crisp white core
+    if (selfPath) {
+      const time = scene.time || 0;
+      const pulse = 0.5 + 0.5 * Math.sin(time * 3.2);
+      ctx.strokeStyle = 'rgba(3, 8, 18, 0.45)';
+      ctx.lineWidth = 6;
+      ctx.stroke(selfPath);
+      ctx.strokeStyle = `rgba(125, 243, 255, ${0.35 + 0.25 * pulse})`;
+      ctx.lineWidth = 7.5 + 2.5 * pulse;
+      ctx.stroke(selfPath);
+      ctx.strokeStyle = 'rgba(205, 251, 255, 0.95)';
+      ctx.lineWidth = 4;
+      ctx.stroke(selfPath);
+      ctx.strokeStyle = '#f4feff';
+      ctx.lineWidth = 2;
+      ctx.stroke(selfPath);
+    }
     ctx.restore();
   }
 
