@@ -149,6 +149,25 @@
           </div>
           <div id="country-grid" class="country-grid" role="listbox" aria-label="Countries"></div>
 
+          <div id="country-record-card" class="country-record-card">
+            <div class="cr-head">
+              <span class="cr-flag-wrap"><img id="cr-flag" src="flags/sy.svg" alt="" draggable="false"></span>
+              <div class="cr-head-text">
+                <span class="cr-kicker" data-i18n="countryRecordKicker">سجلك الوطني</span>
+                <strong id="cr-title">سجلك مع سوريا</strong>
+              </div>
+            </div>
+            <div class="cr-grid">
+              <div class="cr-stat"><b id="cr-matches">0</b><span data-i18n="matches">جولات</span></div>
+              <div class="cr-stat"><b id="cr-wins">0</b><span data-i18n="wins">انتصارات</span></div>
+              <div class="cr-stat"><b id="cr-best">—</b><span data-i18n="bestPlace">أفضل مركز</span></div>
+              <div class="cr-stat"><b id="cr-land">0</b><span data-i18n="recordBestLand">أكبر مساحة</span></div>
+              <div class="cr-stat"><b id="cr-share">0%</b><span data-i18n="recordBestShare">أعلى نسبة سيطرة</span></div>
+              <div class="cr-stat"><b id="cr-medals-count">0</b><span data-i18n="recordMedals">الأوسمة</span></div>
+            </div>
+            <div id="cr-medals" class="cr-medals"></div>
+          </div>
+
           <label class="field-label" data-i18n="difficulty">مستوى الصعوبة</label>
           <div id="diff-row" class="diff-row" role="radiogroup"></div>
           <p id="diff-desc" class="diff-desc"></p>
@@ -259,11 +278,13 @@
       <div id="result-eyebrow" class="result-eyebrow">ROUND OVER</div>
       <h2 id="result-title" class="result-title">Victory!</h2>
       <p id="result-sub" class="modal-desc">Your flag is the last one flying.</p>
+      <div id="result-record" class="result-record hidden"></div>
       <div class="result-highlight">
         <div class="place-ring"><span id="result-place">#1</span><small data-i18n="yourPlace">المركز</small></div>
         <div class="result-winner">
           <img id="result-winner-flag" src="flags/sy.svg" alt="">
           <div>
+            <span id="result-winner-tag" class="winner-tag">الفائز</span>
             <strong id="result-winner-name">—</strong>
             <small id="result-winner-country" class="winner-country"></small>
             <small id="result-of">من 12</small>
@@ -273,12 +294,26 @@
       </div>
       <div class="result-stats" id="result-stats"></div>
       <div id="result-medals" class="result-medals hidden"></div>
+      <div id="result-compare" class="result-compare"></div>
+      <p id="result-motivation" class="result-motivation"></p>
+      <div id="share-card" class="share-card" role="button" tabindex="0">
+        <img id="share-card-flag" src="flags/sy.svg" alt="">
+        <div class="share-card-body">
+          <div class="share-card-top"><strong id="share-card-name">—</strong><span id="share-card-place">#1</span></div>
+          <div class="share-card-meta"><span id="share-card-country">—</span><span class="share-card-dot">•</span><span id="share-card-share">0%</span></div>
+          <div class="share-card-url" id="share-card-url">—</div>
+        </div>
+        <span class="share-card-cta">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 100-6 3 3 0 00-3 3c0 .24.04.47.09.7L8.04 9.81A2.99 2.99 0 006 9a3 3 0 100 6c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 103.92-2.92z"/></svg>
+          <span data-i18n="shareResult">شارك نتيجتك</span>
+        </span>
+      </div>
       <div id="result-mp-note" class="result-mp-note hidden"></div>
       <div class="result-actions">
         <button id="btn-again" class="btn btn-primary" data-i18n="playAgain">العب مجددًا</button>
         <button id="btn-result-menu" class="btn btn-ghost" data-i18n="mainMenu">القائمة الرئيسية</button>
         <button id="btn-result-lobby" class="btn btn-ghost hidden" data-i18n="rematch">العودة للغرفة</button>
-        <button id="btn-result-share" class="btn btn-ghost" type="button" data-i18n="shareGame">شارك اللعبة</button>
+        <button id="btn-result-share" class="btn btn-ghost" type="button" data-i18n="shareResult">شارك نتيجتك</button>
       </div>
     </div>
   </div>

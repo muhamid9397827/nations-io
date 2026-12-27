@@ -51,6 +51,9 @@ const R = {};
   ['btnFullscreen', 'btn-fullscreen'], ['btnHowtoTop', 'btn-howto-top'],
   ['nameInput', 'name-input'], ['selFlag', 'sel-flag'], ['selCountryName', 'sel-country-name'],
   ['countrySearch', 'country-search'], ['countryGrid', 'country-grid'],
+  ['countryRecordCard', 'country-record-card'], ['crFlag', 'cr-flag'], ['crTitle', 'cr-title'],
+  ['crMatches', 'cr-matches'], ['crWins', 'cr-wins'], ['crBest', 'cr-best'],
+  ['crLand', 'cr-land'], ['crShare', 'cr-share'], ['crMedalsCount', 'cr-medals-count'], ['crMedals', 'cr-medals'],
   ['diffRow', 'diff-row'], ['diffDesc', 'diff-desc'],
   ['btnSolo', 'btn-solo'], ['btnFriends', 'btn-friends'],
   ['recWins', 'rec-wins'], ['recBest', 'rec-best'], ['recMatches', 'rec-matches'],
@@ -64,7 +67,12 @@ const R = {};
   ['resultEyebrow', 'result-eyebrow'], ['resultTitle', 'result-title'], ['resultSub', 'result-sub'],
   ['resultPlace', 'result-place'], ['resultWinnerFlag', 'result-winner-flag'],
   ['resultWinnerName', 'result-winner-name'], ['resultWinnerCountry', 'result-winner-country'], ['resultOf', 'result-of'],
+  ['resultWinnerTag', 'result-winner-tag'],
   ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'], ['resultMedals', 'result-medals'],
+  ['resultRecord', 'result-record'], ['resultCompare', 'result-compare'], ['resultMotivation', 'result-motivation'],
+  ['shareCard', 'share-card'], ['shareCardFlag', 'share-card-flag'], ['shareCardName', 'share-card-name'],
+  ['shareCardPlace', 'share-card-place'], ['shareCardCountry', 'share-card-country'],
+  ['shareCardShare', 'share-card-share'], ['shareCardUrl', 'share-card-url'],
   ['resultMpNote', 'result-mp-note'], ['btnAgain', 'btn-again'],
   ['btnResultShare', 'btn-result-share'],
   ['btnResultMenu', 'btn-result-menu'], ['btnResultLobby', 'btn-result-lobby'],
@@ -89,7 +97,45 @@ const PROFILE_KEY = 'nations.profile.v1';
 const DEFAULT_PROFILE = {
   name: '', country: 'sy', lang: 'ar', sound: true, difficulty: 'normal',
   stats: { wins: 0, matches: 0, best: 0, bestEnergy: 0, bestLand: 0 }, server: '',
+  countryRecords: {},
 };
+/* Medal catalog: keys match the medal_* translation strings; icons reuse the result-screen set. */
+const MEDAL_DEFS = [
+  { key: 'champion', icon: 'M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 1.66-3.13 3-7 3s-7-1.34-7-3v-1h14v1z' },
+  { key: 'expander', icon: 'M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z' },
+  { key: 'annexer', icon: 'M6.9 3.3l3.2 3.2-2.7 2.7-3.2-3.2A9 9 0 003 9.6l2.9 2.9-1.9 1.9c-.8-.72-1.45-1.58-1.9-2.55v4.36l.95.95 2.05-2.05 1.9 1.9-2.05 2.05.95.95h4.36c-.97-.45-1.83-1.1-2.55-1.9l1.9-1.9 2.9 2.9c1.2-.1 2.35-.34 3.45-.7l-3.2-3.2 2.7-2.7 3.2 3.2c.36-1.1.6-2.25.7-3.45l-2.9-2.9 1.9-1.9c.8.72 1.45 1.58 1.9 2.55V5.24l-.95-.95-2.05 2.05-1.9-1.9 2.05-2.05-.95-.95h-4.36z' },
+  { key: 'cutter', icon: 'M13 2L4 14h6l-1 8 9-12h-6z' },
+  { key: 'wall', icon: 'M12 2L4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3z' },
+  { key: 'survivor', icon: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 11h5v-2h-4V6h-2v7h1z' },
+];
+const MEDAL_BY_KEY = Object.fromEntries(MEDAL_DEFS.map((m) => [m.key, m]));
+function roundMedals(won, s) {
+  const list = [];
+  if (won) list.push('champion');
+  if ((s.cellsClaimed || 0) >= 400) list.push('expander');
+  if ((s.cellsStolen || 0) >= 150) list.push('annexer');
+  if ((s.cuts || 0) >= 2) list.push('cutter');
+  if ((s.shieldBlocks || 0) >= 5) list.push('wall');
+  if ((s.aliveTime || 0) >= 600) list.push('survivor');
+  return list;
+}
+function normalizeCountryRecord(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const srcMedals = src.medals && typeof src.medals === 'object' && !Array.isArray(src.medals) ? src.medals : {};
+  const medals = {};
+  for (const m of MEDAL_DEFS) {
+    const n = Math.max(0, Math.floor(Number(srcMedals[m.key]) || 0));
+    if (n > 0) medals[m.key] = n;
+  }
+  return {
+    matches: Math.max(0, Math.floor(Number(src.matches) || 0)),
+    wins: Math.max(0, Math.floor(Number(src.wins) || 0)),
+    best: Math.max(0, Math.floor(Number(src.best) || 0)),
+    bestLand: Math.max(0, Math.floor(Number(src.bestLand) || 0)),
+    bestShare: clamp(Number(src.bestShare) || 0, 0, 1),
+    medals,
+  };
+}
 function fmtPct(pct) {
   if (!(pct > 0)) return '0%';
   if (pct < 1) return pct.toFixed(2) + '%';
@@ -104,7 +150,11 @@ function fmtShare(cells, total) {
 function loadProfile() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}') || {}; } catch (e) { p = {}; }
-  const out = { ...DEFAULT_PROFILE, ...p, stats: { ...DEFAULT_PROFILE.stats, ...(p.stats || {}) } };
+  const out = {
+    ...DEFAULT_PROFILE, ...p,
+    stats: { ...DEFAULT_PROFILE.stats, ...(p.stats || {}) },
+    countryRecords: {},
+  };
   if (!COUNTRY_MAP[out.country]) out.country = 'sy';
   if (!STRINGS[out.lang]) out.lang = 'ar';
   if (!DIFFICULTY[out.difficulty]) out.difficulty = 'normal';
@@ -116,7 +166,25 @@ function loadProfile() {
   out.stats.best = Math.max(0, Number(out.stats.best) || 0);
   out.stats.bestEnergy = Math.max(0, Number(out.stats.bestEnergy) || 0);
   out.stats.bestLand = Math.max(0, Number(out.stats.bestLand) || 0);
+  const rawRecords = p.countryRecords && typeof p.countryRecords === 'object' && !Array.isArray(p.countryRecords) ? p.countryRecords : null;
+  if (rawRecords) {
+    for (const cid of Object.keys(rawRecords)) {
+      if (COUNTRY_MAP[cid]) out.countryRecords[cid] = normalizeCountryRecord(rawRecords[cid]);
+    }
+  } else if (out.stats.matches || out.stats.wins || out.stats.best || out.stats.bestLand) {
+    // Migrate the old single aggregate record into the currently selected country (no invented data).
+    out.countryRecords[out.country] = normalizeCountryRecord({
+      matches: out.stats.matches, wins: out.stats.wins, best: out.stats.best, bestLand: out.stats.bestLand,
+    });
+  }
   return out;
+}
+function ensureCountryRecord(id) {
+  const cid = COUNTRY_MAP[id] ? id : profile.country;
+  if (!profile.countryRecords || typeof profile.countryRecords !== 'object') profile.countryRecords = {};
+  const rec = normalizeCountryRecord(profile.countryRecords[cid]);
+  profile.countryRecords[cid] = rec;
+  return rec;
 }
 function saveProfile() {
   try { localStorage.setItem(PROFILE_KEY, JSON.stringify(profile)); } catch (e) { /* storage unavailable */ }
@@ -169,6 +237,7 @@ function renderCountryGrid() {
     R.selFlag.src = flagPath(cid);
     setText(R.selCountryName, countryName(cid, lang));
   }
+  renderCountryRecord();
 }
 
 function renderDifficulty() {
@@ -182,11 +251,35 @@ function renderDifficulty() {
   setText(R.diffDesc, t('diffDesc_' + profile.difficulty));
 }
 
+function renderCountryRecord() {
+  if (!R.crTitle) return;
+  const cid = profile.country;
+  const rec = ensureCountryRecord(cid);
+  const cname = countryName(cid, lang);
+  if (R.crFlag) { R.crFlag.src = flagPath(cid); R.crFlag.alt = cname; }
+  setText(R.crTitle, t('countryRecordTitle', { country: cname }));
+  setText(R.crMatches, String(rec.matches));
+  setText(R.crWins, String(rec.wins));
+  setText(R.crBest, rec.best ? '#' + rec.best : '—');
+  setText(R.crLand, String(rec.bestLand));
+  setText(R.crShare, fmtPct(rec.bestShare * 100));
+  let medalTotal = 0;
+  for (const m of MEDAL_DEFS) medalTotal += rec.medals[m.key] || 0;
+  setText(R.crMedalsCount, String(medalTotal));
+  if (R.crMedals) {
+    const chips = MEDAL_DEFS.filter((m) => (rec.medals[m.key] || 0) > 0).map((m) =>
+      `<span class="cr-medal-chip" title="${esc(t('medal_' + m.key))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${m.icon}"/></svg><span>${esc(t('medal_' + m.key))}</span><b>×${rec.medals[m.key]}</b></span>`
+    ).join('');
+    R.crMedals.innerHTML = chips || `<span class="cr-medals-empty">${esc(t('noMedalsYet'))}</span>`;
+  }
+}
+
 function renderRecord() {
-  const s = profile.stats;
+  const s = ensureCountryRecord(profile.country);
   setText(R.recWins, String(s.wins));
   setText(R.recBest, s.best ? '#' + s.best : '—');
   setText(R.recMatches, String(s.matches));
+  renderCountryRecord();
 }
 
 function updateSoundUi() {
@@ -664,6 +757,7 @@ function togglePause() { if (paused) resumeFromPause(); else openPause(); }
 let sim = null;
 let soloAcc = 0;
 let lastTickSec = -1;
+let soloResultRecorded = false;
 
 function setAppScreen(s) { R.app.dataset.screen = s; }
 function hideAllOverlays() {
@@ -688,7 +782,7 @@ function startSolo() {
     botCount, difficulty: profile.difficulty, endOnHumanDeath: true,
   });
   sim.selfId = 'me';
-  soloAcc = 0; lastTickSec = -1; paused = false;
+  soloAcc = 0; lastTickSec = -1; paused = false; soloResultRecorded = false;
   clearInputs();
   hideResult();
   hideAllOverlays();
@@ -745,6 +839,7 @@ function paintSoloHud() {
 }
 
 function onSoloEnded() {
+  if (soloResultRecorded) return;
   const self = sim.getPlayer('me');
   const ranked = sim.getRankings();
   const winner = sim.getPlayer(sim.winnerId) || ranked[0] || self;
@@ -752,21 +847,60 @@ function onSoloEnded() {
   for (let i = 0; i < ranked.length; i++) if (String(ranked[i].id) === 'me') { idx = i; break; }
   const place = (self && self.place) || idx + 1 || 1;
   const total = sim.players.length;
-  const prevBestLand = profile.stats.bestLand || 0;
-  const peak = Math.max(self.maxCells || 0, self.cells || 0);
-  const newBest = peak > prevBestLand;
-  profile.stats.bestLand = Math.max(prevBestLand, Math.round(peak));
-  profile.stats.matches++;
-  if (place === 1) profile.stats.wins++;
-  if (!profile.stats.best || place < profile.stats.best) profile.stats.best = place;
-  saveProfile();
-  renderRecord();
-  sfx.play(place === 1 ? 'win' : 'lose');
-  showResult({
+  soloResultRecorded = true;
+  const result = {
     mode: 'solo', place, total, reason: sim.endReason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : profile.country,
-    twistId: sim.twistId, self, newBest, roomWins: null, mapCells: sim.mapCells,
-  });
+    twistId: sim.twistId, self, roomWins: null, mapCells: sim.mapCells,
+  };
+  result.recordInfo = recordRoundResult(result);
+  result.newBest = result.recordInfo.newBestLand;
+  sfx.play(place === 1 ? 'win' : 'lose');
+  showResult(result);
+}
+
+/* Save one completed round into the selected country's own record (called once per round). */
+function recordRoundResult(d) {
+  const self = d.self || {};
+  const countryId = COUNTRY_MAP[self.country] ? self.country : profile.country;
+  const rec = ensureCountryRecord(countryId);
+  const prev = { matches: rec.matches, wins: rec.wins, best: rec.best, bestLand: rec.bestLand, bestShare: rec.bestShare };
+  const peak = Math.max(0, Math.round(Math.max(Number(self.maxCells) || 0, Number(self.cells) || 0)));
+  const share = clamp(Number(self.maxShare) || 0, 0, 1);
+  const place = Math.max(0, Math.floor(Number(d.place) || 0));
+  const won = place === 1;
+  const medalsEarned = roundMedals(won, self);
+  const first = prev.matches === 0;
+  const newBestLand = peak > prev.bestLand;
+  const newBestShare = share > prev.bestShare;
+  const newBestPlace = place > 0 && (prev.best === 0 || place < prev.best);
+  rec.matches += 1;
+  if (won) rec.wins += 1;
+  if (place > 0 && (rec.best === 0 || place < rec.best)) rec.best = place;
+  if (peak > rec.bestLand) rec.bestLand = peak;
+  if (share > rec.bestShare) rec.bestShare = share;
+  for (const key of medalsEarned) rec.medals[key] = (rec.medals[key] || 0) + 1;
+  // Keep the old aggregate stats in sync for backward compatibility with existing local saves.
+  const gs = profile.stats;
+  gs.bestLand = Math.max(Number(gs.bestLand) || 0, peak);
+  gs.matches = (Number(gs.matches) || 0) + 1;
+  if (won) gs.wins = (Number(gs.wins) || 0) + 1;
+  if (place > 0 && (!gs.best || place < gs.best)) gs.best = place;
+  saveProfile();
+  renderRecord();
+  const notes = [];
+  if (first) {
+    notes.push({ key: 'recordFirst' });
+  } else {
+    if (newBestShare && prev.bestShare > 0) notes.push({ key: 'recordShareImproved', from: fmtPct(prev.bestShare * 100), to: fmtPct(share * 100) });
+    if (newBestLand && prev.bestLand > 0) notes.push({ key: 'recordLandImproved', from: prev.bestLand, to: peak });
+    if (newBestPlace && prev.best > 0) notes.push({ key: 'recordPlaceImproved', from: '#' + prev.best, to: '#' + place });
+    if (won && prev.wins === 0) notes.push({ key: 'recordFirstWin' });
+  }
+  return {
+    country: countryId, prev, peak, share, place, total: d.total || 0, won, first,
+    medalsEarned, notes, newBestLand, newBestShare, newBestPlace, hasNew: notes.length > 0,
+  };
 }
 
 /* ----------------------------------------------------------------- results */
@@ -797,14 +931,23 @@ function paintResult(d) {
   R.resultWinnerFlag.src = flagPath(winnerCountryId);
   R.resultWinnerFlag.alt = winnerCountryName;
   R.resultWinnerFlag.title = winnerCountryName;
+  R.resultWinnerFlag.style.borderColor = countryColor(winnerCountryId);
+  card.style.setProperty('--winner', countryColor(winnerCountryId));
   R.resultWinnerName.textContent = d.winnerName || '—';
+  if (R.resultWinnerTag) R.resultWinnerTag.textContent = t('winnerTag');
   if (R.resultWinnerCountry) R.resultWinnerCountry.textContent = `${t('winnerFlagLabel')}: ${winnerCountryName}`;
   R.resultOf.textContent = '#1 • ' + t('ofPlayers', { n: d.total });
   R.resultTwist.innerHTML = `<span>${esc(t('roundTwist'))}:</span> <b>${esc(t('twist_' + d.twistId))}</b>`;
   const s = d.self || {};
+  const ri = d.recordInfo || null;
+  const playerCountryId = ri ? ri.country : (COUNTRY_MAP[s.country] ? s.country : profile.country);
+  const playerCountryName = countryName(playerCountryId, lang);
+  const roundShare = ri ? ri.share : clamp(Number(s.maxShare) || 0, 0, 1);
+  const roundPeak = ri ? ri.peak : Math.max(0, Math.round(Math.max(Number(s.maxCells) || 0, Number(s.cells) || 0)));
+  const newLandBest = ri ? ri.newBestLand : !!d.newBest;
   const boxes = [
-    { label: t('statMaxLand') + (d.newBest ? ' • ' + t('newBest') : ''), value: Math.round(s.maxCells || s.cells || 0), cls: 'gold' },
-    { label: t('statShare'), value: fmtPct((s.maxShare || 0) * 100), cls: 'cyan' },
+    { label: t('statMaxLand') + (newLandBest ? ' • ' + t('newBest') : ''), value: roundPeak, cls: 'gold' },
+    { label: t('statShare'), value: fmtPct(roundShare * 100), cls: 'cyan' },
     { label: t('statClaimed'), value: s.cellsClaimed || 0, cls: '' },
     { label: t('statStolen'), value: s.cellsStolen || 0, cls: '' },
     { label: t('statCuts'), value: s.cuts || 0, cls: '' },
@@ -813,21 +956,61 @@ function paintResult(d) {
   R.resultStats.innerHTML = boxes.map((b) =>
     `<div class="stat-box${b.cls ? ' ' + b.cls : ''}"><span>${esc(String(b.value))}</span><small>${esc(b.label)}</small></div>`
   ).join('');
-  // Simple performance medals
+  // Performance medals earned in this round (also persisted per country in recordRoundResult)
   if (R.resultMedals) {
-    const medals = [];
-    if (won) medals.push({ key: 'medal_champion', icon: 'M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 1.66-3.13 3-7 3s-7-1.34-7-3v-1h14v1z' });
-    if ((s.cellsClaimed || 0) >= 400) medals.push({ key: 'medal_expander', icon: 'M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z' });
-    if ((s.cellsStolen || 0) >= 150) medals.push({ key: 'medal_annexer', icon: 'M6.9 3.3l3.2 3.2-2.7 2.7-3.2-3.2A9 9 0 003 9.6l2.9 2.9-1.9 1.9c-.8-.72-1.45-1.58-1.9-2.55v4.36l.95.95 2.05-2.05 1.9 1.9-2.05 2.05.95.95h4.36c-.97-.45-1.83-1.1-2.55-1.9l1.9-1.9 2.9 2.9c1.2-.1 2.35-.34 3.45-.7l-3.2-3.2 2.7-2.7 3.2 3.2c.36-1.1.6-2.25.7-3.45l-2.9-2.9 1.9-1.9c.8.72 1.45 1.58 1.9 2.55V5.24l-.95-.95-2.05 2.05-1.9-1.9 2.05-2.05-.95-.95h-4.36z' });
-    if ((s.cuts || 0) >= 2) medals.push({ key: 'medal_cutter', icon: 'M13 2L4 14h6l-1 8 9-12h-6z' });
-    if ((s.shieldBlocks || 0) >= 5) medals.push({ key: 'medal_wall', icon: 'M12 2L4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3z' });
-    if ((s.aliveTime || 0) >= 600) medals.push({ key: 'medal_survivor', icon: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 11h5v-2h-4V6h-2v7h1z' });
-    const shown = medals.slice(0, 4);
+    const shown = roundMedals(won, s).slice(0, 4).map((k) => MEDAL_BY_KEY[k]).filter(Boolean);
     R.resultMedals.innerHTML = shown.map((m) =>
-      `<span class="medal-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${m.icon}"/></svg>${esc(t(m.key))}</span>`
+      `<span class="medal-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${m.icon}"/></svg>${esc(t('medal_' + m.key))}</span>`
     ).join('');
     R.resultMedals.title = t('medalsTitle');
     setHidden(R.resultMedals, shown.length === 0);
+  }
+  // Personal-record notification for the selected country (shown even after a loss).
+  if (R.resultRecord) {
+    const notes = ri && ri.notes ? ri.notes : [];
+    const shownNotes = notes.slice(0, 2);
+    R.resultRecord.innerHTML = shownNotes.map((n) =>
+      `<div class="record-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MEDAL_BY_KEY.champion.icon}"/></svg><span>${esc(t(n.key, { country: playerCountryName, from: n.from, to: n.to }))}</span></div>`
+    ).join('');
+    setHidden(R.resultRecord, shownNotes.length === 0);
+  }
+  // Compare this round with the previous record for the same country.
+  if (R.resultCompare) {
+    if (ri) {
+      const hasPrev = ri.prev.matches > 0;
+      const items = [
+        { label: t('compareShare'), cur: fmtPct(roundShare * 100), prev: hasPrev ? fmtPct((ri.prev.bestShare || 0) * 100) : '—', better: hasPrev && ri.newBestShare },
+        { label: t('compareLand'), cur: String(roundPeak), prev: hasPrev ? String(ri.prev.bestLand) : '—', better: hasPrev && ri.newBestLand },
+        { label: t('comparePlace'), cur: '#' + ri.place, prev: hasPrev && ri.prev.best ? '#' + ri.prev.best : '—', better: hasPrev && ri.newBestPlace },
+      ];
+      R.resultCompare.innerHTML =
+        `<div class="cmp-title">${esc(t('compareTitle', { country: playerCountryName }))}</div>` +
+        `<div class="cmp-grid">${items.map((it) =>
+          `<div class="cmp-item${it.better ? ' new' : ''}"><span>${esc(it.label)}</span><b>${esc(it.cur)}</b><small>${esc(t('recordPrev'))}: ${esc(it.prev)}</small></div>`
+        ).join('')}</div>`;
+      setHidden(R.resultCompare, false);
+    } else {
+      R.resultCompare.innerHTML = '';
+      setHidden(R.resultCompare, true);
+    }
+  }
+  if (R.resultMotivation) {
+    const motKey = ri && ri.hasNew && !ri.first ? 'recordKeepGoing' : 'recordNextTime';
+    R.resultMotivation.textContent = t(motKey, { country: playerCountryName });
+  }
+  // Shareable result card: flag, place, land share and game link.
+  if (R.shareCard) {
+    R.shareCard.style.setProperty('--country', countryColor(playerCountryId));
+    R.shareCardFlag.src = flagPath(playerCountryId);
+    R.shareCardFlag.alt = playerCountryName;
+    R.shareCardName.textContent = s.name || displayName();
+    R.shareCardPlace.textContent = '#' + d.place;
+    R.shareCardCountry.textContent = playerCountryName;
+    R.shareCardShare.textContent = fmtPct(roundShare * 100);
+    R.shareCardUrl.textContent = gameUrl();
+    R.shareCard.setAttribute('aria-label', t('shareResult'));
+    R.shareCard.title = t('shareResult');
+    setHidden(R.shareCard, false);
   }
   const isMp = d.mode === 'mp';
   setHidden(R.btnAgain, isMp);
@@ -905,7 +1088,7 @@ const mp = {
   seed: 1, twistId: 'energyRush', time: 0, radius: 900, state: 'lobby',
   players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
   grid: null, trails: new Map(), mapCells: 0,
-  snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null,
+  snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null, roundRecorded: false,
 };
 
 function decodeTrails(obj) {
@@ -989,7 +1172,7 @@ function mpLeaveRoom() {
     netClient.close();
     netClient = null;
   }
-  mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false; mp.roundTime = TUNING.END_TIME;
+  mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.roundTime = TUNING.END_TIME;
   mp.players = []; mp.playerMap = new Map(); mp.orbs = new Map();
   mp.powerups = []; mp.meteors = []; mp.event = null; mp.snaps = []; mp.inputAcc = 0;
   mp.grid = null; mp.trails = new Map(); mp.mapCells = 0;
@@ -1207,7 +1390,7 @@ function onMpRoom(room) {
     setHidden(R.touchControls, true);
     setHidden(R.spectate, true);
     mode = 'attract';
-    mp.inGame = false; mp.ended = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
+    mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
     mp.orbs = new Map(); mp.powerups = []; mp.meteors = []; mp.event = null;
     mp.grid = null; mp.trails = new Map(); mp.mapCells = 0;
     resetHudCache();
@@ -1254,7 +1437,7 @@ function applyFullSnap(full, now) {
 
 function enterMpGame() {
   mode = 'mp';
-  mp.inGame = true; mp.ended = false; paused = false; mp.inputAcc = 1;
+  mp.inGame = true; mp.ended = false; mp.roundRecorded = false; paused = false; mp.inputAcc = 1;
   clearInputs();
   hideResult();
   hideAllOverlays();
@@ -1388,29 +1571,24 @@ function updateMp(dt) {
 }
 
 function onMpRoundEnd(msg) {
-  if (!mp.inGame) return;
+  if (!mp.inGame || mp.roundRecorded) return;
   mp.ended = true;
   paused = false;
   clearInputs();
   const players = (msg.players || []).slice().sort((a, b) => (a.place || 999) - (b.place || 999));
   const me = players.find((p) => String(p.id) === String(mp.selfId));
   const winner = players.find((p) => String(p.id) === String(msg.winnerId)) || players[0];
-  if (!me) { toMenu(); toast(t('err_room_closed'), 3000); return; }
-  const prevBestLand = profile.stats.bestLand || 0;
-  const peak = Math.max(me.maxCells || 0, me.cells || 0);
-  const newBest = peak > prevBestLand;
-  profile.stats.bestLand = Math.max(prevBestLand, Math.round(peak));
-  profile.stats.matches++;
-  if ((me.place || 0) === 1) profile.stats.wins++;
-  if (!profile.stats.best || me.place < profile.stats.best) profile.stats.best = me.place;
-  saveProfile();
-  renderRecord();
-  sfx.play((me.place || 0) === 1 ? 'win' : 'lose');
-  showResult({
+  if (!me) { mp.roundRecorded = true; toMenu(); toast(t('err_room_closed'), 3000); return; }
+  mp.roundRecorded = true; // count each completed round once, even if roundEnd is ever re-sent
+  const result = {
     mode: 'mp', place: me.place || players.length, total: players.length, reason: msg.reason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : 'sy',
-    twistId: msg.twistId || mp.twistId, self: me, newBest, roomWins: msg.roomWins || [], mapCells: mp.mapCells,
-  });
+    twistId: msg.twistId || mp.twistId, self: me, roomWins: msg.roomWins || [], mapCells: mp.mapCells,
+  };
+  result.recordInfo = recordRoundResult(result);
+  result.newBest = result.recordInfo.newBestLand;
+  sfx.play((me.place || 0) === 1 ? 'win' : 'lose');
+  showResult(result);
 }
 
 function mpCloseModal() {
@@ -1449,9 +1627,41 @@ async function copyText(text, okMsg) {
   if (ok) sfx.play('ui');
 }
 
+function gameUrl() {
+  try { const u = new URL(location.href); u.search = ''; u.hash = ''; return u.toString(); } catch (e) { return location.href; }
+}
+function flagEmoji(code) {
+  const cc = String(code || '').toUpperCase();
+  if (!/^[A-Z]{2}$/.test(cc)) return '';
+  return String.fromCodePoint(0x1F1E6 + cc.charCodeAt(0) - 65, 0x1F1E6 + cc.charCodeAt(1) - 65);
+}
+async function shareResult() {
+  const d = resultCtx;
+  if (!d) { await shareGame(); return; }
+  const s = d.self || {};
+  const ri = d.recordInfo || null;
+  const countryId = ri ? ri.country : (COUNTRY_MAP[s.country] ? s.country : profile.country);
+  const share = ri ? ri.share : clamp(Number(s.maxShare) || 0, 0, 1);
+  const url = gameUrl();
+  const text = t('shareResultText', {
+    flag: flagEmoji(countryId), name: s.name || displayName(), place: d.place, total: d.total || 0,
+    share: fmtPct(share * 100), country: countryName(countryId, lang), url,
+  });
+  sfx.play('ui');
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: 'NATIONS.IO', text, url });
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      /* fall through to clipboard copy */
+    }
+  }
+  await copyText(text, t('resultCopied'));
+}
+
 async function shareGame() {
-  let url;
-  try { const u = new URL(location.href); u.search = ''; u.hash = ''; url = u.toString(); } catch (e) { url = location.href; }
+  const url = gameUrl();
   const text = t('shareGameText');
   sfx.play('ui');
   if (navigator.share) {
@@ -1482,6 +1692,8 @@ function selectCountry(id) {
   });
   R.selFlag.src = flagPath(id);
   setText(R.selCountryName, countryName(id, lang));
+  updateCountryTheme();
+  renderRecord();
   updateMpIdentity();
 }
 
@@ -1529,7 +1741,11 @@ function bindUi() {
   on(R.btnSolo, 'click', () => { if (sfx) sfx.unlock(); startSolo(); });
   on(R.btnFriends, 'click', () => { sfx.play('ui'); openMpModal(); });
   on(R.btnShare, 'click', shareGame);
-  on(R.btnResultShare, 'click', shareGame);
+  on(R.btnResultShare, 'click', () => { if (resultCtx) shareResult(); else shareGame(); });
+  on(R.shareCard, 'click', () => { if (resultCtx) shareResult(); });
+  on(R.shareCard, 'keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (resultCtx) shareResult(); }
+  });
 
   /* pause overlay */
   on(R.btnPause, 'click', (e) => { e.stopPropagation(); togglePause(); });
