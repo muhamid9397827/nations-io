@@ -1184,7 +1184,7 @@ export class Sim {
   /* Self-collision check: ignore ONLY the directly adjacent trail portion near the head
    * (the tip plus a short tail proportional to collision radius and this tick's travel),
    * then test the full swept movement segment against the older exposed trail. */
-  _trailHitFromMove(trail, headX, headY, ax, ay, bx, by, dist, extra = 2, tailMove = null) {
+  _trailHitFromMove(trail, headX, headY, ax, ay, bx, by, dist, extra = 4, tailMove = null) {
     const n = trail ? trail.length : 0;
     if (n < 2) return false;
     const sweptLen = tailMove == null ? hypot(bx - ax, by - ay) : tailMove;
@@ -1241,7 +1241,7 @@ export class Sim {
   _selfCutTime(trail, p0, p1) {
     const hitAt = (t) => {
       const x = p0.x + (p1.x - p0.x) * t, y = p0.y + (p1.y - p0.y) * t;
-      return this._trailHitFromMove(trail, x, y, x, y, x, y, TUNING.CUT_DIST, 2, 0);
+      return this._trailHitFromMove(trail, x, y, x, y, x, y, TUNING.CUT_DIST, 4, 0);
     };
     if (hitAt(0)) return 0;
     const N = 8;
@@ -1877,9 +1877,9 @@ export class Sim {
       const speed = maxSpeed + boost;
       const nx = x + Math.cos(ang) * speed * sub;
       const ny = y + Math.sin(ang) * speed * sub;
-      // Keep the real tail-exclusion length (CUT_DIST + 2): dist + extra = (17 + margin) + (2 - margin) = 19,
+      // Keep the real tail-exclusion length (CUT_DIST + 4): dist + extra = (17 + margin) + (4 - margin) = 21,
       // while the radial threshold stays 1px above the real 17px rule (18px) without blocking straight motion.
-      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 2 - margin, 0)) {
+      if (this._trailHitFromMove(trail, x, y, x, y, nx, ny, TUNING.CUT_DIST + margin, 4 - margin, 0)) {
         return { dist: traveled, clear: false, landed: false };
       }
       traveled += hypot(nx - x, ny - y);
