@@ -50,8 +50,8 @@ export const TUNING = {
   SHIELD_CD: 4.5,
   SHIELD_TIME: 2.8,
   SPEED: 222, // slightly faster base movement for a livelier pace (same law for humans and bots)
-  STEER: 30, // max turn rate (rad/s): tight, responsive turns at constant speed without snapping
-  TURN_SMOOTH: 36, // steering response toward the requested direction (near-instant, still damped)
+  STEER: 32, // max turn rate (rad/s): tighter turns in narrow gaps without snapping instantly
+  TURN_SMOOTH: 44, // steering response toward the requested direction (near-instant, still damped)
   PLAYER_R: 13,
   TRAIL_STEP: 8,
   TRAIL_WIDTH: 9,
@@ -998,29 +998,39 @@ export class Sim {
       const dh = hypot(b.capX - e.x, b.capY - e.y);
       if (dh < dTrail) dTrail = dh;
       if (poly.length < 4 || !pointInPolygon(b.capX, b.capY, poly)) continue;
-      // Closure geometry: the attacker can finish by returning to the exit / own land.
+      // Closure geometry: the attacker can finish by returning to their exit OR to the nearest
+      // own-land cell, whichever is closer. Weight the estimate by whether they are actually
+      // heading back (direction), loop shape (capital depth), and remaining energy.
       const eSpeed = TUNING.SPEED * (e.overdrive > 0 ? 1.16 : 1) + (e.dashTime > 0 ? TUNING.DASH_IMPULSE * 0.45 : 0);
-      const dx = exitX - e.x, dy = exitY - e.y;
-      const dExit = hypot(dx, dy);
-      let towardExit = 0;
-      if (dExit > 1) {
+      let rx = exitX, ry = exitY;
+      let dReturn = hypot(exitX - e.x, exitY - e.y);
+      const eHome = this._nearestOwnCell(e, e.x, e.y, 30);
+      if (eHome && eHome.found && eHome.d < dReturn) { rx = eHome.x; ry = eHome.y; dReturn = eHome.d; }
+      let towardHome = 0;
+      if (dReturn > 1) {
         const vx = e.vx || 0, vy = e.vy || 0;
         const vm = hypot(vx, vy);
-        if (vm > 1) towardExit = (vx * dx + vy * dy) / (vm * dExit);
+        if (vm > 1) towardHome = (vx * (rx - e.x) + vy * (ry - e.y)) / (vm * dReturn);
       }
-      // Heading toward the exit yields a slightly shorter estimate; moving away delays closure.
-      const etaClose = (dExit / Math.max(120, eSpeed)) * (1.16 - 0.16 * clamp(towardExit, -1, 1)) + 0.08;
+      // Heading home yields a shorter estimate; moving away delays closure.
+      const etaClose = (dReturn / Math.max(120, eSpeed)) * (1.16 - 0.16 * clamp(towardHome, -1, 1)) + 0.08;
+      // Closure probability: returning toward home with the capital well inside is a real siege;
+      // a trail drifting away, barely enclosing, or lacking energy to finish is far less likely.
+      const span = Math.max(1, hypot(maxX - minX, maxY - minY));
+      const depth = clamp(1 - dTrail / span, 0, 1);
+      const energyForRun = etaClose * TUNING.CELL_DRAIN;
+      const fuelFactor = e.energy > energyForRun * 0.9 ? 1 : clamp(e.energy / Math.max(1, energyForRun), 0, 1);
+      const closureProb = clamp(0.46 + 0.32 * towardHome + 0.24 * depth - 0.36 * (1 - fuelFactor) - (e.trailLen > 2600 ? 0.08 : 0), 0, 1);
+      if (closureProb < 0.2) continue;
       const intercept = this._botInterceptPoint(b, e);
       const etaIntercept = intercept
         ? (intercept.d / Math.max(120, mySpeed) + 0.10 + (b.trail.length > 0 ? 0.12 : 0.0))
         : 999;
-      // More complete encirclement (capital deeper inside relative to trail span) is more urgent.
-      const span = Math.max(1, hypot(maxX - minX, maxY - minY));
-      const depth = clamp(1 - dTrail / span, 0, 1);
-      const score = etaClose * 1.35 - depth * 0.35 + (1 - planning * 0.5) * 0.1;
+      // Urgency: short closure ETA and deep encirclement first; unlikely loops are less pressing.
+      const score = etaClose * 1.35 - depth * 0.35 - closureProb * 0.55 + (1 - planning * 0.5) * 0.1;
       if (score < bestScore) {
         bestScore = score;
-        best = { enemy: e, dTrail, etaClose, intercept, etaIntercept, towardExit };
+        best = { enemy: e, dTrail, etaClose, intercept, etaIntercept, towardExit: towardHome, closureProb, depth };
       }
     }
     return best;
@@ -1065,10 +1075,12 @@ export class Sim {
     const ip = danger.intercept || (e && e.alive && e.trail.length >= 2 ? this._botInterceptPoint(b, e) : null);
     const energyNeed = 7 + discipline * 5;
     const guardCooling = this.time < (ai.guardCoolT || 0);
+    const prob = danger.closureProb != null ? danger.closureProb : 0.6;
     if (!onTrail && e && e.alive && e.trail.length >= 2 && ip && b.energy > energyNeed && this.time >= (ai.defendRetryT || 0)) {
       const eta = ip.d / Math.max(120, speed) + 0.03;
       // Tight time margin so only genuinely interceptable sieges are chased (defense is not perfect).
-      const margin = planning * 0.24 - 0.04;
+      // A more certain closure (heading home, deep encirclement) buys a slightly wider response window.
+      const margin = planning * 0.24 - 0.04 + (prob - 0.5) * 0.10;
       // Evaluate the risk of leaving our land before chasing: other rivals near the route or the
       // capital make a blind intercept suicidal; prefer defensive positioning in that case.
       const rawRisk = (ip.risk || 0) * 0.55 + this._botCutRisk(b, ip.x, ip.y, e.id) * 0.9;
@@ -1097,6 +1109,9 @@ export class Sim {
     if (guardCooling) return false;
     // Already guarding: keep the existing guard deadline instead of resetting it every check.
     if (ai.mode === 'guard' && ai.guardDefend) return true;
+    // Low-probability loops or a long way from closing: keep expanding and re-check next tick
+    // instead of parking on guard. Only an imminent, likely closure earns standing defense.
+    if (prob < 0.34 || danger.etaClose > 2.4 + planning * 0.9) return false;
     this._botSetGuard(b, danger);
     return true;
   }
@@ -1747,7 +1762,20 @@ export class Sim {
       const huntChance = (0.16 + ai.aggression * 0.42
         + (ai.profile === 'hunter' ? 0.16 : ai.profile === 'opportunist' ? 0.07 : ai.profile === 'expander' ? -0.06 : 0))
         * huntTempo;
-      if (this.time >= ai.nextHuntT && b.energy > restEnergy + 6 && this.rng() < huntChance) {
+      if (this.time >= ai.nextHuntT && b.energy > restEnergy + 6) {
+        // Early game stays calm, except for a genuine opening: an exposed, low-energy rival trail
+        // right beside our land while its owner is far enough away that they cannot cut us first.
+        let earlyOpening = 0;
+        if (early > 0.15) {
+          for (const e of this.players) {
+            if (!e.alive || e === b || e.trail.length < 4 || e.trailLen < 72) continue;
+            if (hypot(e.x - b.x, e.y - b.y) < 85) continue;
+            if (e.energy > 96) continue;
+            const dtr = this._distToTrail(b.x, b.y, e.trail, e);
+            if (dtr > 60 && dtr < 130 + planning * 45) { earlyOpening = 0.45 + ai.aggression * 0.3; break; }
+          }
+        }
+        if (this.rng() < Math.max(huntChance, earlyOpening)) {
         let leaderCells = -1, sumCells = 0, rivals = 0;
         for (const q of this.players) if (q.alive && q !== b) {
           leaderCells = Math.max(leaderCells, q.cells || 0);
@@ -1757,7 +1785,7 @@ export class Sim {
         const leaderGap = leaderCells > 0 ? clamp(leaderCells / Math.max(1, avgRival) - 1, 0, 1.5) : 0;
         const cutRange = (165 + ai.reach * 0.55 + planning * 75) * (0.82 + 0.18 * tempo);
         // Risk tolerance rises as the early safe phase ends; first three minutes stay defensive.
-        const maxRisk = 0.52 + 0.14 * tempo - 0.10 * early;
+        const maxRisk = 0.52 + 0.17 * tempo - 0.10 * early;
         let target = null, bestS = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b || e.trail.length < 3 || e.trailLen < 42) continue;
@@ -1805,6 +1833,7 @@ export class Sim {
           return;
         }
         ai.nextHuntT = this.time + 0.65 + (1 - tempo) * 2.2;
+        }
       }
 
       const plan = this._botPlanLoop(b, R);
@@ -1815,7 +1844,10 @@ export class Sim {
         ai.planCellMark = b.cells; ai.planClaimedMark = b.cellsClaimed; ai.planKillsMark = b.kills;
         ai.defendCut = false; ai.guardDefend = false;
       } else {
+        // No safe expansion pocket found: recover briefly, then re-evaluate from a fresh angle.
         ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0;
+        ai.thinkT = Math.min(ai.thinkT, 0.22);
+        ai.lurkHoldT = Math.max(ai.lurkHoldT || 0, this.time + 0.6);
       }
     }
   }
@@ -2201,8 +2233,14 @@ export class Sim {
     } else {
       const stallLimit = trailOn ? 1.5 : 1.9 + (1 - planning) * 0.35;
       if (this.time - (ai.stallT || 0) > stallLimit) {
-        this._botUnstick(b, R, trailOn);
-        ai.stallX = b.x; ai.stallY = b.y; ai.stallT = this.time;
+        // Legitimate energy recovery on home land is not a freeze: keep the timer fresh while charging.
+        const restEnergyNow = 24 + planning * 6 + (1 - this._botTempo()) * 4;
+        if (!trailOn && onHomeNow && b.energy < restEnergyNow - 0.5 && ai.mode === 'rest') {
+          ai.stallT = this.time;
+        } else {
+          this._botUnstick(b, R, trailOn);
+          ai.stallX = b.x; ai.stallY = b.y; ai.stallT = this.time;
+        }
       }
     }
     // Rare human-like lapse for lower difficulties: briefly commits to the steering goal without
@@ -2236,7 +2274,8 @@ export class Sim {
         // Active siege trail near our capital: compare time needed to return / intercept against
         // the attacker's estimated time to close the loop. Return if timely, otherwise intercept.
         const capDanger = this._botCapitalDanger(b);
-        const capActive = !!(capDanger && capDanger.enemy && capDanger.enemy.trail.length >= 2);
+        const capActive = !!(capDanger && capDanger.enemy && capDanger.enemy.trail.length >= 2
+          && (capDanger.closureProb == null || capDanger.closureProb >= 0.3));
         const alreadyDefending = !!(capActive && ai.mode === 'cut' && ai.defendCut && ai.cutId === capDanger.enemy.id);
         if (capActive && !alreadyDefending) {
           const ip = capDanger.intercept;

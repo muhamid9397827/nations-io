@@ -39,6 +39,7 @@ const R = {};
   ['hudFlag', 'hud-flag'], ['hudName', 'hud-name'], ['hudCountry', 'hud-country'], ['energyBar', 'hud-energy-bar'],
   ['energyFill', 'hud-energy-fill'], ['energyText', 'hud-energy-text'],
   ['hudRank', 'hud-rank'], ['hudKills', 'hud-kills'], ['hudExtra', 'hud-extra'], ['hudGap', 'hud-gap'],
+  ['hudCapitalAlert', 'hud-capital-alert'],
   ['hudNotice', 'hud-notice'], ['hudRivalry', 'hud-rivalry'], ['hudRivalryFlag', 'hud-rivalry-flag'],
   ['hudRivalryTitle', 'hud-rivalry-title'], ['hudRivalryTimer', 'hud-rivalry-timer'],
   ['hudRivalryFill', 'hud-rivalry-fill'], ['hudRivalryText', 'hud-rivalry-text'],
@@ -519,6 +520,10 @@ let lastTwistId = null;
 function setTwistPill(twistId) {
   lastTwistId = twistId || 'energyRush';
   R.hudTwist.innerHTML = `<i></i><span>${esc(t('twistLabel'))}: <b>${esc(t('twist_' + lastTwistId))}</b></span>`;
+  // The twist reminder is useful at round start but not worth permanent screen space.
+  R.hudTwist.classList.remove('fade');
+  clearTimeout(setTwistPill._timer);
+  setTwistPill._timer = setTimeout(() => { if (R.hudTwist) R.hudTwist.classList.add('fade'); }, 9000);
 }
 
 function applyLang(next, initial) {
@@ -605,6 +610,7 @@ function resetHudCache() {
   R.energyBar.classList.remove('mid', 'low', 'full');
   R.energyFill.style.width = '0%';
   R.hud.classList.remove('final-stretch');
+  if (R.hudCapitalAlert) R.hudCapitalAlert.classList.add('hidden');
 }
 
 function addFeed(html, cls = '', ttl = 5200) {
@@ -825,8 +831,14 @@ function paintHud(s) {
   else if (self.overdrive > 0) extra = t('power_overdrive') + ' ' + self.overdrive.toFixed(1) + 's';
   else if (self.aegis > 0) extra = t('power_aegis') + ' ' + self.aegis.toFixed(1) + 's';
   if (hudCache.extra !== extra) { hudCache.extra = extra; R.hudExtra.textContent = extra; }
-  if (self.alive && s.capitalThreat) {
-    showRoundNotice('capthreat', `${flagTag(self.country)}<span>${esc(t('hudCapitalThreat'))}</span>`, 2600, 5000);
+  // Persistent capital-siege chip stays visible the whole time a rival threatens the capital.
+  const capAlert = !!(self.alive && s.capitalThreat);
+  if (R.hudCapitalAlert && hudCache.capAlert !== capAlert) {
+    hudCache.capAlert = capAlert;
+    R.hudCapitalAlert.classList.toggle('hidden', !capAlert);
+  }
+  if (capAlert) {
+    showRoundNotice('capthreat', `${flagTag(self.country)}<span>${esc(t('hudCapitalThreat'))}</span>`, 2600, 9000);
   }
 
   const tm = fmtTime(s.timeLeft);

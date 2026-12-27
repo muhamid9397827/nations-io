@@ -357,7 +357,8 @@ export class Renderer {
   }
 
   setLocalSkin(skin) { this.localSkin = skin && skin.id ? skin : null; }
-  shake(amount) { this.shakeAmp = Math.min(22, Math.max(this.shakeAmp, amount)); }
+  // Keep feedback tactile but never dizzying: short, soft shake scaled well below the old peaks.
+  shake(amount) { this.shakeAmp = Math.min(12, Math.max(this.shakeAmp, amount * 0.58)); }
   flash(color, alpha) { this.flashColor = color; this.flashAlpha = Math.max(this.flashAlpha, alpha); }
 
   /* ------------------------------------------------------------- FX spawners */
@@ -1321,9 +1322,19 @@ export class Renderer {
     // Gradually widen a little as the player's country grows (capped so it stays fair).
     const owned = Math.max(0, Number(target.cells) || 0);
     const sizeWiden = clamp(1 - Math.log10(Math.max(1, owned / 256)) * 0.045, 0.88, 1);
+    // Long exposed trails pull the view back just enough to keep both the flag and its route readable.
+    let trailWiden = 1;
+    if (local) {
+      let tl = Number(local.trailLen) || 0;
+      if (!tl && scene.trailMap && scene.selfId != null) {
+        const f = scene.trailMap.get(String(scene.selfId));
+        if (f && f.length >= 4) tl = (f.length >> 1) * 16;
+      }
+      trailWiden = 1 - 0.055 * clamp(tl / 1100, 0, 1);
+    }
     // Late round stays readable and tense without abrupt jumps.
     const ringT = clamp((9000 - R) / Math.max(1, 9000 - 2200), 0, 1);
-    const zoom = clamp(base * sizeWiden * (1 - 0.05 * ringT), 0.5, 1.3);
+    const zoom = clamp(base * sizeWiden * trailWiden * (1 - 0.05 * ringT), 0.48, 1.3);
     // Show slightly more space ahead in the direction of travel.
     let leadX = 0, leadY = 0;
     if (local) {
@@ -2399,6 +2410,15 @@ export class Renderer {
       c.restore();
       c.strokeStyle = 'rgba(255, 120, 130, 0.75)'; c.lineWidth = 1.4; c.beginPath(); c.arc(half, half, rs, 0, TAU); c.stroke();
     }
+    // Current camera viewport outline so the minimap shows exactly what part of the arena is on screen.
+    const zc = Math.max(0.2, this.cam.zoom || 0.8);
+    const vw = (this.W / zc / range) * half, vh = (this.H / zc / range) * half;
+    const vx = (this.cam.x / range) * half + half, vy = (this.cam.y / range) * half + half;
+    c.save();
+    c.strokeStyle = 'rgba(235, 248, 255, 0.42)';
+    c.lineWidth = Math.max(1, S * 0.009);
+    c.strokeRect(vx - vw, vy - vh, vw * 2, vh * 2);
+    c.restore();
     // players: local glow, nearby rivals outlined, Rivalry target ringed in gold
     const selfP = selfId != null ? (scene.players || []).find((p) => p.alive && String(p.id) === String(selfId)) : null;
     const activeRiv = selfP && selfP.rivalry ? selfP.rivalry
