@@ -395,6 +395,11 @@ export function createGameServer(options = {}) {
       powerups: sim.powerups.map((pw) => ({ id: pw.id, type: pw.type, x: Math.round(pw.x), y: Math.round(pw.y), ttl: Math.round(pw.ttl * 10) / 10 })),
       meteors: sim.meteors.map((m) => ({ x: Math.round(m.x), y: Math.round(m.y), r: m.r, timer: Math.round(Math.max(0, m.timer) * 100) / 100, hit: !!m.hit, impactT: Math.round((m.impactT || 0) * 100) / 100 })),
       event: sim.event ? { type: sim.event.type, phase: sim.event.phase, t: Math.round(sim.event.t * 100) / 100, warn: sim.event.warn, dur: sim.event.dur } : null,
+      rivalries: sim.players.filter((p) => p.alive && p.rivalry).map((p) => ({
+        id: p.id, targetId: p.rivalry.targetId, targetCountry: p.rivalry.targetCountry,
+        targetName: p.rivalry.targetName, targetCells: p.rivalry.targetCells,
+        progress: p.rivalry.progress || 0, expiresAt: Math.round(p.rivalry.expiresAt * 10) / 10,
+      })),
     };
     if (full) {
       msg.full = true;
@@ -476,13 +481,17 @@ export function createGameServer(options = {}) {
       room.wins.set(winnerId, (room.wins.get(winnerId) || 0) + 1);
     }
     const players = sim.players.map((p) => ({
-      id: p.id, name: p.name, country: p.country, isBot: !!p.isBot, alive: !!p.alive,
+      id: p.id, idx: p.idx, name: p.name, country: p.country, isBot: !!p.isBot, alive: !!p.alive,
       place: p.place || 0, energy: Math.round(p.energy), maxEnergy: Math.round(p.maxEnergy || p.energy),
       cells: p.cells || 0, maxCells: p.maxCells || 0, maxShare: Math.round((p.maxShare || 0) * 10000) / 10000,
       cellsClaimed: p.cellsClaimed || 0, cellsStolen: p.cellsStolen || 0,
       cuts: p.cuts || 0, timesCut: p.timesCut || 0, kills: p.kills || 0,
       orbsCollected: p.orbsCollected || 0, shieldBlocks: p.shieldBlocks || 0, dashes: p.dashes || 0,
       aliveTime: Math.round((p.aliveTime || 0) * 10) / 10,
+      rivalryWins: p.rivalryWins || 0, biggestClaim: p.biggestClaim || 0, leaderKills: p.leaderKills || 0,
+      stolenFrom: p.stolenFrom || {}, lostTo: p.lostTo || {},
+      eliminatedBy: p.eliminatedBy || null, eliminatedByName: p.eliminatedByName || '',
+      eliminatedByCountry: p.eliminatedByCountry || '', eliminatedCause: p.eliminatedCause || '',
     })).sort((a, b) => (a.place || 999) - (b.place || 999));
 
     const roomWins = [...room.members.values()].map((m) => ({ id: m.id, name: m.name, country: m.country, wins: room.wins.get(m.id) || 0 }))

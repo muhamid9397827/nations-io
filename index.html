@@ -34,6 +34,7 @@
             <span id="hud-kills">0</span>
             <span id="hud-extra"></span>
           </div>
+          <div id="hud-gap" class="hud-gap"></div>
         </div>
       </div>
 
@@ -48,6 +49,15 @@
         </div>
         <div id="hud-twist" class="twist-pill glass"></div>
         <div id="map-bar" class="map-bar glass" aria-hidden="true"></div>
+        <div id="hud-notice" class="hud-notice hidden" role="status"></div>
+        <div id="hud-rivalry" class="hud-rivalry hidden">
+          <img id="hud-rivalry-flag" src="flags/de.svg" alt="" draggable="false">
+          <div class="riv-main">
+            <div class="riv-top"><strong id="hud-rivalry-title">—</strong><span id="hud-rivalry-timer">30s</span></div>
+            <div class="riv-bar"><i id="hud-rivalry-fill"></i></div>
+            <div class="riv-bottom"><span id="hud-rivalry-text">0 / 120</span><small data-i18n="rivalryHint">استولِ على أرضه أو اقطع خطه</small></div>
+          </div>
+        </div>
         <div id="event-banner" class="event-banner hidden">
           <span id="event-tag" class="event-tag"></span>
           <strong id="event-title"></strong>
@@ -60,7 +70,7 @@
         <div class="leaderboard glass">
           <div class="lb-title">
             <svg viewBox="0 0 24 24"><path d="M5 21V9h4v12H5zm5 0V3h4v18h-4zm5 0v-8h4v8h-4z"/></svg>
-            <span data-i18n="leaderboard">المتصدرون</span>
+            <span data-i18n="topCountries">أفضل 5 دول</span>
           </div>
           <ol id="lb-list"></ol>
         </div>
@@ -290,6 +300,7 @@
       <div id="result-eyebrow" class="result-eyebrow">ROUND OVER</div>
       <h2 id="result-title" class="result-title">Victory!</h2>
       <p id="result-sub" class="modal-desc">Your flag is the last one flying.</p>
+      <div id="result-elim" class="result-elim hidden"></div>
       <div id="result-record" class="result-record hidden"></div>
       <div class="result-highlight">
         <div class="place-ring"><span id="result-place">#1</span><small data-i18n="yourPlace">المركز</small></div>
@@ -307,6 +318,10 @@
       <div class="result-stats" id="result-stats"></div>
       <div id="result-medals" class="result-medals hidden"></div>
       <div id="result-tournament" class="result-tournament hidden"></div>
+      <details id="result-more" class="result-more">
+        <summary data-i18n="resultMore">المزيد من الإحصائيات</summary>
+        <div id="result-more-grid" class="result-more-grid"></div>
+      </details>
       <div id="result-compare" class="result-compare"></div>
       <p id="result-motivation" class="result-motivation"></p>
       <div id="share-card" class="share-card" role="button" tabindex="0">

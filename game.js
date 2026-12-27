@@ -37,7 +37,10 @@ const R = {};
   ['app', 'app'], ['canvas', 'arena'], ['hud', 'hud'], ['menu', 'menu'],
   ['hudFlag', 'hud-flag'], ['hudName', 'hud-name'], ['hudCountry', 'hud-country'], ['energyBar', 'hud-energy-bar'],
   ['energyFill', 'hud-energy-fill'], ['energyText', 'hud-energy-text'],
-  ['hudRank', 'hud-rank'], ['hudKills', 'hud-kills'], ['hudExtra', 'hud-extra'],
+  ['hudRank', 'hud-rank'], ['hudKills', 'hud-kills'], ['hudExtra', 'hud-extra'], ['hudGap', 'hud-gap'],
+  ['hudNotice', 'hud-notice'], ['hudRivalry', 'hud-rivalry'], ['hudRivalryFlag', 'hud-rivalry-flag'],
+  ['hudRivalryTitle', 'hud-rivalry-title'], ['hudRivalryTimer', 'hud-rivalry-timer'],
+  ['hudRivalryFill', 'hud-rivalry-fill'], ['hudRivalryText', 'hud-rivalry-text'],
   ['hudTime', 'hud-time'], ['hudAlive', 'hud-alive'], ['btnPause', 'btn-pause'],
   ['mapBar', 'map-bar'], ['minimap', 'minimap'],
   ['hudTwist', 'hud-twist'], ['eventBanner', 'event-banner'], ['eventTag', 'event-tag'],
@@ -69,7 +72,8 @@ const R = {};
   ['resultWinnerName', 'result-winner-name'], ['resultWinnerCountry', 'result-winner-country'], ['resultOf', 'result-of'],
   ['resultWinnerTag', 'result-winner-tag'],
   ['resultTwist', 'result-twist'], ['resultStats', 'result-stats'], ['resultMedals', 'result-medals'],
-  ['resultTournament', 'result-tournament'],
+  ['resultTournament', 'result-tournament'], ['resultElim', 'result-elim'],
+  ['resultMore', 'result-more'], ['resultMoreGrid', 'result-more-grid'],
   ['resultRecord', 'result-record'], ['resultCompare', 'result-compare'], ['resultMotivation', 'result-motivation'],
   ['shareCard', 'share-card'], ['shareCardFlag', 'share-card-flag'], ['shareCardName', 'share-card-name'],
   ['shareCardPlace', 'share-card-place'], ['shareCardCountry', 'share-card-country'],
@@ -133,11 +137,19 @@ const MEDAL_DEFS = [
   { key: 'cutter', icon: 'M13 2L4 14h6l-1 8 9-12h-6z' },
   { key: 'wall', icon: 'M12 2L4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3z' },
   { key: 'survivor', icon: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 11h5v-2h-4V6h-2v7h1z' },
+  { key: 'retaliator', icon: 'M12 2l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.8 6 20.4l1.3-6.7-5-4.7 6.8-.8L12 2z' },
+  { key: 'frontier', icon: 'M5 3v18h2v-7h10l-2-5 2-4H7V3H5zm4 4h6l-1 2 1 2H9V7z' },
+  { key: 'leaderhunter', icon: 'M12 2a10 10 0 100 20 10 10 0 000-20zm0 4a6 6 0 110 12 6 6 0 010-12zm0 4a2 2 0 100 4 2 2 0 000-4z' },
+  { key: 'siege', icon: 'M3 21V9h4V5h4v4h2V5h4v4h4v12H3zm4-8v5h3v-5H7zm7 0v5h3v-5h-3z' },
 ];
 const MEDAL_BY_KEY = Object.fromEntries(MEDAL_DEFS.map((m) => [m.key, m]));
 function roundMedals(won, s) {
   const list = [];
   if (won) list.push('champion');
+  if ((s.rivalryWins || 0) >= 1) list.push('retaliator');
+  if ((s.leaderKills || 0) >= 1) list.push('leaderhunter');
+  if ((s.biggestClaim || 0) >= 600) list.push('siege');
+  if ((s.cellsClaimed || 0) >= 1000) list.push('frontier');
   if ((s.cellsClaimed || 0) >= 400) list.push('expander');
   if ((s.cellsStolen || 0) >= 150) list.push('annexer');
   if ((s.cuts || 0) >= 2) list.push('cutter');
@@ -457,6 +469,7 @@ function resetHudCache() {
   hudCache.lb = ''; hudCache.mapBar = ''; hudCache.lbKey = '';
   R.energyBar.classList.remove('mid', 'low', 'full');
   R.energyFill.style.width = '0%';
+  R.hud.classList.remove('final-stretch');
 }
 
 function addFeed(html, cls = '', ttl = 5200) {
@@ -528,6 +541,74 @@ function paintChips(self) {
   }
 }
 
+/* Single-slot HUD notices: one at a time, per-kind cooldowns, never a wall of text. */
+const notice = { queue: [], current: null, timer: null, cooldown: {}, lastRank: 0, closeGapShown: false };
+function resetRoundNotices() {
+  clearTimeout(notice.timer); notice.timer = null;
+  notice.queue.length = 0; notice.current = null; notice.cooldown = {};
+  notice.lastRank = 0; notice.closeGapShown = false; notice.finalMinuteShown = false;
+  if (R.hudNotice) { setHidden(R.hudNotice, true); R.hudNotice.innerHTML = ''; }
+  if (R.hudRivalry) setHidden(R.hudRivalry, true);
+}
+function nextRoundNotice() {
+  clearTimeout(notice.timer); notice.timer = null;
+  const item = notice.queue.shift();
+  if (!item || !R.hudNotice) {
+    notice.current = null;
+    if (R.hudNotice) setHidden(R.hudNotice, true);
+    return;
+  }
+  notice.current = item;
+  R.hudNotice.innerHTML = item.html;
+  setHidden(R.hudNotice, false);
+  R.hudNotice.classList.remove('pop'); void R.hudNotice.offsetWidth; R.hudNotice.classList.add('pop');
+  notice.timer = setTimeout(() => { notice.current = null; nextRoundNotice(); }, item.ttl);
+}
+function showRoundNotice(kind, html, ttl = 2600, cooldownMs = 7000) {
+  if (!R.hudNotice) return;
+  const now = performance.now();
+  if (notice.cooldown[kind] && now < notice.cooldown[kind]) return;
+  notice.cooldown[kind] = now + cooldownMs;
+  notice.queue.push({ html, ttl });
+  if (notice.queue.length > 3) notice.queue.splice(0, notice.queue.length - 3);
+  if (!notice.current) nextRoundNotice();
+}
+function flagTag(country, cls = '') {
+  return `<img class="notice-flag${cls ? ' ' + cls : ''}" src="${flagPath(country)}" alt="" draggable="false">`;
+}
+
+function paintRivalryHud(self, ranked, gameTime) {
+  if (!R.hudRivalry) return;
+  const riv = self && self.alive ? self.rivalry : null;
+  if (!riv) {
+    if (hudCache.rivKey) { hudCache.rivKey = ''; hudCache.rivPct = -1; hudCache.rivProg = ''; hudCache.rivLeft = ''; }
+    setHidden(R.hudRivalry, true); return;
+  }
+  const target = ranked.find((p) => String(p.id) === String(riv.targetId));
+  const countryId = riv.targetCountry || (target && target.country) || 'sy';
+  const cname = countryName(countryId, lang);
+  const key = countryId + '|' + riv.targetCells;
+  if (hudCache.rivKey !== key) {
+    hudCache.rivKey = key;
+    R.hudRivalryFlag.src = flagPath(countryId);
+    R.hudRivalryFlag.alt = cname;
+    R.hudRivalryTitle.textContent = t('rivalryTitle', { n: riv.targetCells, country: cname });
+  }
+  const prog = clamp(Number(riv.progress) || 0, 0, riv.targetCells || 1);
+  const pct = Math.round((prog / Math.max(1, riv.targetCells)) * 100);
+  if (hudCache.rivPct !== pct) { hudCache.rivPct = pct; R.hudRivalryFill.style.width = pct + '%'; }
+  const pTxt = `${Math.floor(prog)} / ${riv.targetCells}`;
+  if (hudCache.rivProg !== pTxt) { hudCache.rivProg = pTxt; R.hudRivalryText.textContent = pTxt; }
+  const left = Math.max(0, Math.ceil((riv.expiresAt || 0) - (gameTime || 0)));
+  const lTxt = left + 's';
+  if (hudCache.rivLeft !== lTxt) {
+    hudCache.rivLeft = lTxt;
+    R.hudRivalryTimer.textContent = lTxt;
+    R.hudRivalry.classList.toggle('urgent', left <= 8);
+  }
+  setHidden(R.hudRivalry, false);
+}
+
 /* One HUD painter for both solo and multiplayer scenes. */
 function paintHud(s) {
   const self = s.self;
@@ -571,6 +652,38 @@ function paintHud(s) {
   const kills = t('hudLandShort', { n: self.cells || 0, p: self.alive ? fmtShare(self.cells || 0, totalCells) : '—' });
   if (hudCache.kills !== kills) { hudCache.kills = kills; R.hudKills.textContent = kills; }
 
+  // Live gap to the next higher flag + restrained national notices on real rank changes.
+  let gapTxt = '';
+  if (self.alive && rank > 0) {
+    const prevRank = notice.lastRank;
+    if (prevRank && rank < prevRank) {
+      const myCountry = countryName(self.country, lang);
+      if (rank === 1) {
+        showRoundNotice('leader', `${flagTag(self.country)}<span>${esc(t('noticeLeader', { country: myCountry }))}</span>`, 3000, 12000);
+      } else if (rank <= 3 && ranked[rank - 2]) {
+        const above = ranked[rank - 2];
+        showRoundNotice('podium', `${flagTag(self.country)}<span>${esc(t('noticeOvertook', { country: myCountry, name: above.name, other: countryName(above.country, lang) }))}</span>`, 2600, 9000);
+      }
+    }
+    notice.lastRank = rank;
+    const above = rank > 1 ? ranked[rank - 2] : null;
+    if (above) {
+      const diff = Math.max(1, (above.cells || 0) - (self.cells || 0) + 1);
+      if (rank === 2 && diff <= 150) {
+        gapTxt = t('hudCloseGap', { n: diff });
+        if (!notice.closeGapShown) {
+          notice.closeGapShown = true;
+          showRoundNotice('closegap', `${flagTag(self.country)}<span>${esc(gapTxt)}</span>`, 3000, 15000);
+        }
+      } else {
+        gapTxt = t('hudNeedCells', { n: diff, rank: rank - 1 });
+      }
+    } else {
+      gapTxt = t('hudLeading');
+    }
+  }
+  if (hudCache.gap !== gapTxt) { hudCache.gap = gapTxt; if (R.hudGap) R.hudGap.textContent = gapTxt; }
+
   let extra = '';
   if (self.alive && Math.hypot(self.x, self.y) > (s.radius || 0) + 2) extra = t('hudOutside');
   else if (self.alive && s.drawing) extra = t('hudDrawing');
@@ -582,17 +695,30 @@ function paintHud(s) {
   if (hudCache.time !== tm) { hudCache.time = tm; R.hudTime.textContent = tm; }
   const aliveTxt = t('hudAliveShort', { n: s.alive });
   if (hudCache.alive !== aliveTxt) { hudCache.alive = aliveTxt; R.hudAlive.textContent = aliveTxt; }
+  const finalStretch = s.timeLeft <= 60 && s.timeLeft > 0 && self.alive;
+  if (hudCache.finalStretch !== finalStretch) {
+    hudCache.finalStretch = finalStretch;
+    R.hud.classList.toggle('final-stretch', finalStretch);
+    if (finalStretch && !notice.finalMinuteShown) {
+      notice.finalMinuteShown = true;
+      showRoundNotice('finalminute', `<span>${esc(t('noticeFinalMinute'))}</span>`, 3200, 999999);
+    }
+  }
 
   let lb = '';
-  const top = ranked.slice(0, 6);
+  const top = ranked.filter((p) => p.alive).slice(0, 5);
   for (let i = 0; i < top.length; i++) {
     const p = top[i];
     const me = String(p.id) === String(self.id);
-    lb += `<li class="lb-row${me ? ' me' : ''}${p.alive ? '' : ' dead'}"><span class="lb-rank">${i + 1}</span>` +
-      `<img src="${flagPath(p.country)}" alt="" draggable="false"><span class="lb-name">${esc(p.name)}</span>` +
+    const crown = i === 0 ? `<svg class="lb-crown" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 11H5L3 7z"/></svg>` : '';
+    lb += `<li class="lb-row${me ? ' me' : ''}${p.alive ? '' : ' dead'}"><span class="lb-rank">${crown}${i + 1}</span>` +
+      `<img src="${flagPath(p.country)}" alt="" draggable="false"><span class="lb-name" title="${esc(p.name)}">${esc(countryName(p.country, lang))}<small>${esc(p.name)}</small></span>` +
       `<span class="lb-energy" title="${esc(t('landLabel'))}">${p.alive ? fmtShare(p.cells || 0, totalCells) : '—'}</span></li>`;
   }
   if (hudCache.lb !== lb) { hudCache.lb = lb; R.lbList.innerHTML = lb; }
+
+  // Rivalry challenge card appears only while a challenge is active.
+  paintRivalryHud(self, ranked, s.time || 0);
 
   // Land ownership bar: each flag's share of all claimed land.
   let barKey = '';
@@ -630,6 +756,10 @@ function decorateEvents(events) {
     else if (e.type === 'power') e._powerName = t('power_' + e.power);
     else if (e.type === 'shield') e._shieldText = t('toastShield');
     else if (e.type === 'claim' && e.stolen > 0) e._stolenText = t('toastStolen', { n: e.stolen });
+    else if (e.type === 'rivalry') {
+      if (e.action === 'done') e._rivalryDoneText = t('rivalryDoneShort');
+      else if (e.action === 'start') e._rivalryStartText = t('rivalryStartShort');
+    }
     else if (e.type === 'cut') {
       e._cutByText = e.killed ? t('toastKill') : t('toastCut');
       e._cutText = e.killed ? t('toastKilled') : e.cause === 'energy' ? t('toastEnergyCut') : t('toastCutYou', { n: e.energy });
@@ -649,12 +779,28 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
       case 'dash': if (mine) sfx.play('dash'); break;
       case 'shield': if (mine) sfx.play('shield'); break;
       case 'block': if (mine || byMe) sfx.play('block'); break;
-      case 'claim': if (mine) sfx.play('claim', { combo: Math.min(8, 1 + Math.floor(e.cells / 8)) }); break;
+      case 'claim': {
+        if (!mine) break;
+        sfx.play('claim', { combo: Math.min(8, 1 + Math.floor(e.cells / 8)) });
+        const tv = e.topVictim;
+        if (tv && tv.country) {
+          const other = countryName(tv.country, lang);
+          if (tv.reclaimed && tv.cells >= 1) {
+            showRoundNotice('reclaim', `${flagTag(tv.country)}<span>${esc(t('noticeReclaimed', { country: other }))}</span>`, 2600, 6500);
+          } else if (tv.cells >= 40) {
+            showRoundNotice('steal', `${flagTag(tv.country)}<span>${esc(t('noticeSteal', { n: tv.cells, country: other }))}</span>`, 2600, 6500);
+          }
+        }
+        break;
+      }
       case 'cut': {
         if (byMe && !mine) {
           sfx.play('cut');
           const victim = getPlayer(e.id);
-          if (victim) addFeed(esc(t('feedCutSelf', { name: victim.name })), 'self');
+          if (victim) {
+            addFeed(`${flagTag(victim.country)} ${esc(t('feedCutSelf', { name: victim.name, country: countryName(victim.country, lang) }))}`, 'self');
+            showRoundNotice('cutkill', `${flagTag(victim.country)}<span>${esc(t('noticeCut', { name: victim.name, country: countryName(victim.country, lang) }))}</span>`, 2600, 1500);
+          }
         } else if (mine) {
           sfx.play('hurt');
           addFeed(esc(e.cause === 'energy' ? t('feedCutEnergy') : t('feedCutYou')), 'bad');
@@ -679,14 +825,28 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
           break;
         }
         if (byMe && !mine) {
-          addFeed(esc(t('killFeedSelf', { name: victimName })), 'self');
+          addFeed(`${flagTag(e.country || 'sy')} ${esc(t('killFeedSelf', { name: victimName }))}`, 'self');
           sfx.play('eliminate');
+          if (e.leaderKill) showRoundNotice('leaderkill', `${flagTag(e.country || profile.country)}<span>${esc(t('noticeLeaderKill', { name: victimName }))}</span>`, 3000, 10000);
         } else if (mine) {
           addFeed(esc(t('botEliminated', { name: victimName })), 'bad');
         } else {
           const attacker = e.by != null ? getPlayer(e.by) : null;
           if (attacker) addFeed(esc(t('killFeedOther', { a: attacker.name, b: victimName })), '');
           else addFeed(esc(t('botEliminated', { name: victimName })), '');
+        }
+        break;
+      }
+      case 'rivalry': {
+        if (e.action === 'start' && mine) {
+          const tc = e.targetCountry || 'sy';
+          showRoundNotice('rivalryStart', `${flagTag(tc)}<span>${esc(t('rivalryStartNotice', { country: countryName(tc, lang), n: e.stolen }))}</span>`, 3400, 800);
+          sfx.play('rivalry');
+        } else if (e.action === 'done' && mine) {
+          showRoundNotice('rivalryDone', `${flagTag(e.country || profile.country)}<span>${esc(t('rivalryDoneNotice'))}</span>`, 3200, 800);
+          sfx.play('rivalryDone');
+        } else if (mine && (e.action === 'expired' || e.action === 'targetGone' || e.action === 'failed')) {
+          showRoundNotice('rivalryEnd', `<span>${esc(t('rivalryEnded'))}</span>`, 2200, 4000);
         }
         break;
       }
@@ -716,9 +876,24 @@ function handleGameEvents(events, localId, getPlayer, getPos) {
 const keys = new Set();
 const mouse = { x: 0, y: 0, active: false };
 const joy = { active: false, id: null, x: 0, y: 0 };
+const swipe = { active: false, id: null, x: 0, y: 0, moved: false };
+const aim = { lastX: 0, lastY: 0, has: false, selfX: 0, selfY: 0 };
 let dashQueued = false;
 let shieldQueued = false;
+let dangerSfxAt = 0;
 const MOVE_CODES = { KeyW: 1, KeyA: 1, KeyS: 1, KeyD: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
+
+function resetMoveIntent() {
+  aim.lastX = 0; aim.lastY = 0; aim.has = false;
+}
+function setMoveDir(x, y) {
+  const m = Math.hypot(x, y);
+  if (m > 0.001) { aim.lastX = x / m; aim.lastY = y / m; aim.has = true; }
+}
+function isUiTarget(e) {
+  const t = e && e.target;
+  return !!(t && t.closest && t.closest('button, a, input, select, textarea, .overlay, .modal-card, .menu-screen, .leaderboard, .minimap-wrap, .touch-controls, .power-chips, .kill-feed'));
+}
 
 function canControl() {
   if (paused) return false;
@@ -728,24 +903,22 @@ function canControl() {
 }
 
 function getMoveVector(selfScreen) {
-  if (joy.active && (Math.abs(joy.x) > 0.08 || Math.abs(joy.y) > 0.08)) return { x: joy.x, y: joy.y };
+  // Direction-only control: once the player starts moving, the last direction is kept when
+  // keys/joystick are released or the mouse stops (constant speed, independent of cursor distance).
+  if (joy.active && (Math.abs(joy.x) > 0.12 || Math.abs(joy.y) > 0.12)) {
+    setMoveDir(joy.x, joy.y);
+    return { x: aim.lastX, y: aim.lastY };
+  }
   let kx = 0, ky = 0;
   if (keys.has('KeyA') || keys.has('ArrowLeft')) kx -= 1;
   if (keys.has('KeyD') || keys.has('ArrowRight')) kx += 1;
   if (keys.has('KeyW') || keys.has('ArrowUp')) ky -= 1;
   if (keys.has('KeyS') || keys.has('ArrowDown')) ky += 1;
   if (kx || ky) {
-    const m = Math.hypot(kx, ky) || 1;
-    return { x: kx / m, y: ky / m };
+    setMoveDir(kx, ky);
+    return { x: aim.lastX, y: aim.lastY };
   }
-  if (mouse.active && selfScreen) {
-    const dx = mouse.x - selfScreen.x, dy = mouse.y - selfScreen.y;
-    const d = Math.hypot(dx, dy);
-    if (d > 4) {
-      const s = Math.min(1, d / 64);
-      return { x: (dx / d) * s, y: (dy / d) * s };
-    }
-  }
+  if (aim.has) return { x: aim.lastX, y: aim.lastY };
   return { x: 0, y: 0 };
 }
 
@@ -762,6 +935,7 @@ function clearInputs() {
   keys.clear();
   resetJoystick();
   mouse.active = false;
+  swipe.active = false; swipe.id = null; swipe.moved = false;
   dashQueued = false; shieldQueued = false;
 }
 
@@ -824,6 +998,8 @@ function startSolo() {
   });
   sim.selfId = 'me';
   soloAcc = 0; lastTickSec = -1; paused = false; soloResultRecorded = false;
+  resetMoveIntent();
+  resetRoundNotices();
   clearInputs();
   hideResult();
   hideAllOverlays();
@@ -848,7 +1024,7 @@ function updateSolo(dt) {
     soloAcc -= STEP; steps++;
     const meP = sim.getPlayer('me');
     let scr = null;
-    if (meP) scr = worldToScreen(meP.x, meP.y);
+    if (meP) { scr = worldToScreen(meP.x, meP.y); aim.selfX = scr.x; aim.selfY = scr.y; }
     const v = getMoveVector(scr);
     sim.setInput('me', v.x, v.y, dashQueued, shieldQueued);
     dashQueued = false; shieldQueued = false;
@@ -873,7 +1049,7 @@ function paintSoloHud() {
   const ranked = sim.getRankings();
   paintHud({
     self, ranked, alive: sim.aliveCount,
-    timeLeft: Math.max(0, TUNING.END_TIME - sim.time),
+    timeLeft: Math.max(0, TUNING.END_TIME - sim.time), time: sim.time,
     twistId: sim.twistId, event: sim.event, radius: sim.radius,
     mapCells: sim.mapCells, drawing: !!(self && self.trail && self.trail.length > 0),
   });
@@ -893,6 +1069,7 @@ function onSoloEnded() {
     mode: 'solo', place, total, reason: sim.endReason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : profile.country,
     twistId: sim.twistId, self, roomWins: null, mapCells: sim.mapCells,
+    allPlayers: sim.players.map((p) => ({ idx: p.idx, id: p.id, name: p.name, country: p.country })),
   };
   result.recordInfo = recordRoundResult(result);
   result.newBest = result.recordInfo.newBestLand;
@@ -983,6 +1160,27 @@ function paintResult(d) {
   R.resultOf.textContent = '#1 • ' + t('ofPlayers', { n: d.total });
   R.resultTwist.innerHTML = `<span>${esc(t('roundTwist'))}:</span> <b>${esc(t('twist_' + d.twistId))}</b>`;
   const s = d.self || {};
+  // Clear defeat explanation with the actual opponent (flag + name + country) or storm cause.
+  if (R.resultElim) {
+    let elimHtml = '';
+    if (!won && s.eliminatedCause) {
+      const cause = s.eliminatedCause;
+      if (cause === 'zone') {
+        elimHtml = `${flagTag(s.country || profile.country)}<span>${esc(t('elimByStorm'))}</span>`;
+      } else if (s.eliminatedBy) {
+        const c = s.eliminatedByCountry || 'sy';
+        const who = s.eliminatedByName || '?';
+        const msg = cause === 'cut'
+          ? t('elimByCut', { name: who, country: countryName(c, lang) })
+          : t('elimByAnnexed', { name: who, country: countryName(c, lang) });
+        elimHtml = `${flagTag(c)}<span>${esc(msg)}</span>`;
+      } else {
+        elimHtml = `<span>${esc(t('elimUnknown'))}</span>`;
+      }
+    }
+    R.resultElim.innerHTML = elimHtml;
+    setHidden(R.resultElim, !elimHtml);
+  }
   const ri = d.recordInfo || null;
   const playerCountryId = ri ? ri.country : (COUNTRY_MAP[s.country] ? s.country : profile.country);
   const playerCountryName = countryName(playerCountryId, lang);
@@ -1002,12 +1200,39 @@ function paintResult(d) {
   ).join('');
   // Performance medals earned in this round (also persisted per country in recordRoundResult)
   if (R.resultMedals) {
-    const shown = roundMedals(won, s).slice(0, 4).map((k) => MEDAL_BY_KEY[k]).filter(Boolean);
+    const shown = roundMedals(won, s).slice(0, 6).map((k) => MEDAL_BY_KEY[k]).filter(Boolean);
     R.resultMedals.innerHTML = shown.map((m) =>
       `<span class="medal-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${m.icon}"/></svg>${esc(t('medal_' + m.key))}</span>`
     ).join('');
     R.resultMedals.title = t('medalsTitle');
     setHidden(R.resultMedals, shown.length === 0);
+  }
+  // Expandable extra round details (kept collapsed by default so the result stays clean).
+  if (R.resultMoreGrid) {
+    const byIdx = new Map((d.allPlayers || []).map((p) => [Number(p.idx), p]));
+    const topOf = (obj) => {
+      let best = null;
+      for (const [k, v] of Object.entries(obj || {})) {
+        const n = Number(v) || 0;
+        if (n <= 0) continue;
+        if (!best || n > best.cells) { const pl = byIdx.get(Number(k)); best = { country: pl ? pl.country : '', cells: n }; }
+      }
+      return best;
+    };
+    const stolenTop = topOf(s.stolenFrom);
+    const lostTop = topOf(s.lostTo);
+    const fmtTop = (e) => e && e.country ? `${countryName(e.country, lang)} · ${e.cells}` : '—';
+    const extraItems = [
+      { label: t('moreMostStolen'), value: fmtTop(stolenTop), flag: stolenTop && stolenTop.country },
+      { label: t('moreMostLost'), value: fmtTop(lostTop), flag: lostTop && lostTop.country },
+      { label: t('moreRivalryWins'), value: String(s.rivalryWins || 0) },
+      { label: t('moreBiggestClaim'), value: String(Math.round(s.biggestClaim || 0)) },
+      { label: t('moreKills'), value: String(s.kills || 0) },
+      { label: t('moreLeaderKills'), value: String(s.leaderKills || 0) },
+    ];
+    R.resultMoreGrid.innerHTML = extraItems.map((it) =>
+      `<div class="more-stat">${it.flag ? flagTag(it.flag) : ''}<div><span>${esc(it.label)}</span><b>${esc(String(it.value))}</b></div></div>`
+    ).join('');
   }
   // World Cup contribution for this multiplayer round (points + country rank movement).
   if (R.resultTournament) {
@@ -1110,6 +1335,7 @@ function showResult(d) {
   setHidden(R.touchControls, true);
   setHidden(R.spectate, true);
   setHidden(R.hud, true);
+  if (R.resultMore) R.resultMore.open = false;
   paintResult(d);
   setHidden(R.screenResult, false);
   // A new round always opens the result at the very top (title/victory or defeat visible).
@@ -1175,7 +1401,7 @@ const mp = {
   inGame: false, ended: false,
   seed: 1, twistId: 'energyRush', time: 0, radius: 900, state: 'lobby',
   players: [], playerMap: new Map(), orbs: new Map(), powerups: [], meteors: [], event: null,
-  grid: null, trails: new Map(), mapCells: 0,
+  grid: null, trails: new Map(), mapCells: 0, rivalries: [],
   snaps: [], inputAcc: 0, actionTimer: 0, checkTimer: 0, checkSeq: 0, autoJoin: null, roundRecorded: false,
 };
 
@@ -1263,7 +1489,7 @@ function mpLeaveRoom() {
   mp.room = null; mp.selfId = null; mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.roundTime = TUNING.END_TIME;
   mp.players = []; mp.playerMap = new Map(); mp.orbs = new Map();
   mp.powerups = []; mp.meteors = []; mp.event = null; mp.snaps = []; mp.inputAcc = 0;
-  mp.grid = null; mp.trails = new Map(); mp.mapCells = 0;
+  mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = [];
   mp.autoJoin = null;
   setMpError('', 'connect');
   setMpError('', 'lobby');
@@ -1480,7 +1706,7 @@ function onMpRoom(room) {
     mode = 'attract';
     mp.inGame = false; mp.ended = false; mp.roundRecorded = false; mp.snaps = []; mp.players = []; mp.playerMap = new Map();
     mp.orbs = new Map(); mp.powerups = []; mp.meteors = []; mp.event = null;
-    mp.grid = null; mp.trails = new Map(); mp.mapCells = 0;
+    mp.grid = null; mp.trails = new Map(); mp.mapCells = 0; mp.rivalries = [];
     resetHudCache();
     lastTwistId = null;
     if (!attractSim || attractSim.state === 'ended') newAttractSim(); else renderer.reset(attractSim.seed);
@@ -1519,6 +1745,7 @@ function applyFullSnap(full, now) {
     mp.grid = grid;
   } else mp.grid = null;
   mp.trails = decodeTrails(full.trails);
+  mp.rivalries = Array.isArray(full.rivalries) ? full.rivalries : [];
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps = [{ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId }];
 }
@@ -1526,6 +1753,8 @@ function applyFullSnap(full, now) {
 function enterMpGame() {
   mode = 'mp';
   mp.inGame = true; mp.ended = false; mp.roundRecorded = false; paused = false; mp.inputAcc = 1;
+  resetMoveIntent();
+  resetRoundNotices();
   clearInputs();
   hideResult();
   hideAllOverlays();
@@ -1574,6 +1803,7 @@ function onMpSnap(msg) {
     for (let i = 0; i + 1 < msg.terr.length; i += 2) mp.grid[msg.terr[i]] = msg.terr[i + 1];
   }
   if (msg.trails) mp.trails = decodeTrails(msg.trails);
+  if (Array.isArray(msg.rivalries)) mp.rivalries = msg.rivalries;
   const byId = new Map(players.map((p) => [String(p.id), p]));
   mp.snaps.push({ recvAt: now, time: mp.time, radius: mp.radius, players, state: mp.state, byId });
   if (mp.snaps.length > 24) mp.snaps.splice(0, mp.snaps.length - 24);
@@ -1621,7 +1851,7 @@ function buildMpScene(now) {
     meteors = mp.meteors.map((m) => (m.hit ? m : { ...m, timer: Math.max(0, (m.timer || 0) - elapsed) }));
   }
   const territory = mp.grid ? { owner: mp.grid } : null;
-  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event, territory, trailMap: mp.trails, mapCells: mp.mapCells };
+  return { seed: mp.seed, radius, time, state, selfId: mp.selfId, players: scenePlayers, orbs, powerups, meteors, event, territory, trailMap: mp.trails, mapCells: mp.mapCells, rivalries: mp.rivalries };
 }
 
 function updateMp(dt) {
@@ -1631,13 +1861,18 @@ function updateMp(dt) {
   renderer.stepFx(dt);
   renderer.render(scene, { attract: false }, dt);
   const selfScene = scene.players.find((p) => String(p.id) === String(mp.selfId)) || null;
+  if (selfScene) {
+    selfScene.rivalry = (mp.rivalries || []).find((r) => String(r.id) === String(mp.selfId)) || null;
+    const selfScr = worldToScreen(selfScene.x, selfScene.y);
+    aim.selfX = selfScr.x; aim.selfY = selfScr.y;
+  }
   if (selfScene || mp.players.length) {
     const selfFlat = mp.trails.get(String(mp.selfId));
     paintHud({
       self: selfScene,
       ranked: rankPlayers(scene.players),
       alive: scene.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0),
-      timeLeft: Math.max(0, (mp.roundTime || TUNING.END_TIME) - scene.time),
+      timeLeft: Math.max(0, (mp.roundTime || TUNING.END_TIME) - scene.time), time: scene.time,
       twistId: mp.twistId, event: scene.event, radius: scene.radius,
       mapCells: mp.mapCells,
       drawing: !!(selfScene && selfScene.alive && selfFlat && selfFlat.length > 0),
@@ -1649,6 +1884,7 @@ function updateMp(dt) {
   mp.inputAcc = (mp.inputAcc || 0) + dt;
   if (mp.inputAcc >= 0.022 || dashQueued || shieldQueued) {
     const v = getMoveVector(worldToScreen(selfScene.x, selfScene.y));
+    // Direction-only continuous movement: keep the last direction once the player has moved.
     netClient.send({
       t: 'input',
       x: Math.round(v.x * 1000) / 1000, y: Math.round(v.y * 1000) / 1000,
@@ -1672,7 +1908,7 @@ function onMpRoundEnd(msg) {
     mode: 'mp', place: me.place || players.length, total: players.length, reason: msg.reason || 'time',
     winnerName: winner ? winner.name : '—', winnerCountry: winner ? winner.country : 'sy',
     twistId: msg.twistId || mp.twistId, self: me, roomWins: msg.roomWins || [], mapCells: mp.mapCells,
-    tournament: msg.tournament || null,
+    tournament: msg.tournament || null, allPlayers: players,
   };
   result.recordInfo = recordRoundResult(result);
   result.newBest = result.recordInfo.newBestLand;
@@ -2096,6 +2332,7 @@ function updateJoyFromEvent(e) {
   const d = Math.hypot(dx, dy);
   if (d > maxR) { dx = (dx / d) * maxR; dy = (dy / d) * maxR; }
   joy.x = dx / maxR; joy.y = dy / maxR;
+  if (Math.hypot(joy.x, joy.y) > 0.12) setMoveDir(joy.x, joy.y);
   R.joystickKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
 }
 
@@ -2145,17 +2382,43 @@ function onKeyDown(e) {
 
 function bindControls() {
   on(window, 'pointermove', (e) => {
-    if (e.pointerType === 'mouse' || !e.pointerType) { mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; }
+    if (swipe.active && e.pointerId === swipe.id) {
+      const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+      if (Math.hypot(dx, dy) > 12) { swipe.moved = true; setMoveDir(dx, dy); }
+      return;
+    }
+    if ((e.pointerType === 'mouse' || !e.pointerType) && canControl() && !paused && !isUiTarget(e)) {
+      mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+      // Direction-only mouse steering: updates while the mouse moves, keeps the last heading when it stops.
+      const dx = mouse.x - aim.selfX, dy = mouse.y - aim.selfY;
+      if (Math.hypot(dx, dy) >= 12) setMoveDir(dx, dy);
+    }
   }, { passive: true });
   on(R.canvas, 'pointerdown', (e) => {
+    if (!canControl()) return;
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      e.preventDefault();
+      swipe.active = true; swipe.id = e.pointerId; swipe.x = e.clientX; swipe.y = e.clientY; swipe.moved = false;
+      try { R.canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      return;
+    }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (canControl()) dashQueued = true;
+    dashQueued = true;
   });
+  const endSwipe = (e) => {
+    if (!swipe.active || (e && e.pointerId !== swipe.id)) return;
+    const wasMoved = swipe.moved;
+    swipe.active = false; swipe.id = null; swipe.moved = false;
+    if (!wasMoved && canControl()) dashQueued = true;
+  };
+  on(R.canvas, 'pointerup', endSwipe);
+  on(R.canvas, 'pointercancel', endSwipe);
+  on(R.canvas, 'lostpointercapture', endSwipe);
   on(R.canvas, 'contextmenu', (e) => e.preventDefault());
 
   on(window, 'keydown', onKeyDown);
   on(window, 'keyup', (e) => { keys.delete(e.code); });
-  on(window, 'blur', () => { keys.clear(); resetJoystick(); });
+  on(window, 'blur', () => { keys.clear(); resetJoystick(); swipe.active = false; swipe.id = null; });
 
   on(R.joystick, 'pointerdown', (e) => {
     if (paused) return;
@@ -2214,6 +2477,10 @@ function frame(now) {
     }
   } else if (mode === 'mp') {
     updateMp(dt);
+  }
+  // Soft, throttled warning tone when a rival actually gets close to our live trail.
+  if ((mode === 'solo' || mode === 'mp') && canControl() && !paused && renderer.trailDanger > 0.55) {
+    if (now - dangerSfxAt > 2400) { dangerSfxAt = now; sfx.play('danger'); }
   }
 }
 

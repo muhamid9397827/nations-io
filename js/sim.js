@@ -39,7 +39,8 @@ export const TUNING = {
   SHIELD_CD: 4.5,
   SHIELD_TIME: 2.8,
   SPEED: 195,
-  STEER: 7.2,
+  STEER: 20, // max turn rate (rad/s) for responsive, smooth heading changes at constant speed
+  TURN_SMOOTH: 24, // steering response toward the requested direction
   PLAYER_R: 13,
   TRAIL_STEP: 8,
   TRAIL_WIDTH: 9,
@@ -95,7 +96,7 @@ export const DIFFICULTY = {
   insane: { reaction: 0.055, aggression: 0.96, shieldSkill: 0.98, prediction: 0.94, dashSkill: 0.96, edgeCare: 1.06, reach: 348, greed: 264, label: 'Insane' },
 };
 
-const BOT_PROFILES = ['raider', 'tactician', 'gardener', 'survivor', 'trickster'];
+const BOT_PROFILES = ['expander', 'hunter', 'defender', 'adventurer', 'opportunist'];
 const ORB_TYPES = { normal: 0, gold: 1, tempGold: 2 };
 
 const N = GRID.N;
@@ -202,6 +203,9 @@ export class Sim {
       overdrive: 0, aegis: 0, magnet: 0, hitFlash: 0, place: 0,
       cells: 0, maxCells: 0, cellsClaimed: 0, cellsStolen: 0, cuts: 0, timesCut: 0, kills: 0,
       share: 0, maxShare: 0,
+      rivalry: null, rivalryCd: 0, rivalryWins: 0, biggestClaim: 0, leaderKills: 0,
+      stolenFrom: {}, lostTo: {}, eliminatedBy: null, eliminatedByName: '', eliminatedByCountry: '', eliminatedCause: '',
+      _grudgeIdx: 0, _grudgeT: 0,
       orbsCollected: 0, energyLost: 0, dashes: 0, shieldBlocks: 0, combo: 0, comboT: 0,
       aliveTime: 0, maxEnergy: TUNING.START_ENERGY,
       trail: [], trailLen: 0, trailT: 0, trailMinX: 0, trailMaxX: 0, trailMinY: 0, trailMaxY: 0,
@@ -258,7 +262,7 @@ export class Sim {
     const half = TUNING.HOME_HALF;
     // Every flag starts in the central battle region; the huge outer world is neutral frontier.
     const homeSpread = Math.min(this.startRadius * 0.86, TUNING.HOME_SPREAD);
-    const spacing = Math.min(330, Math.max(150, homeSpread * 0.2));
+    const spacing = Math.min(390, Math.max(200, homeSpread * 0.235));
     const maxCenter = Math.max(60, homeSpread - CELL * half);
     const claimSquare = (p, gx0, gy0) => {
       const square = half * 2;
@@ -420,15 +424,15 @@ export class Sim {
     const profile = BOT_PROFILES[Math.floor(this.rng() * BOT_PROFILES.length)];
     const d = this.diff;
     const q = 0.86 + this.rng() * 0.28;
-    const reachMult = profile === 'raider' ? 1.12 : profile === 'tactician' ? 0.95 : profile === 'gardener' ? 1.0 : profile === 'survivor' ? 0.84 : 1.03;
-    const greedMult = profile === 'raider' ? 1.05 : profile === 'tactician' ? 0.92 : profile === 'gardener' ? 1.08 : profile === 'survivor' ? 0.85 : 0.98;
+    const reachMult = profile === 'adventurer' ? 1.24 : profile === 'expander' ? 1.08 : profile === 'hunter' ? 1.02 : profile === 'defender' ? 0.92 : 1.0;
+    const greedMult = profile === 'expander' ? 1.18 : profile === 'adventurer' ? 0.9 : profile === 'defender' ? 0.88 : profile === 'hunter' ? 0.92 : 1.0;
     return {
       profile,
-      reaction: d.reaction * (0.82 + this.rng() * 0.42),
-      aggression: clamp(d.aggression * q * (profile === 'raider' ? 1.16 : profile === 'gardener' ? 0.84 : 1), 0.15, 1),
-      shieldSkill: clamp(d.shieldSkill * q * (profile === 'tactician' ? 1.1 : 1), 0.08, 1),
-      prediction: clamp(d.prediction * (profile === 'tactician' ? 1.08 : 1), 0, 0.97),
-      dashSkill: clamp(d.dashSkill * q, 0.15, 1),
+      reaction: d.reaction * (0.82 + this.rng() * 0.42) * (profile === 'hunter' || profile === 'opportunist' ? 0.9 : 1),
+      aggression: clamp(d.aggression * q * (profile === 'hunter' ? 1.24 : profile === 'defender' ? 0.9 : profile === 'opportunist' ? 1.06 : profile === 'expander' ? 0.72 : 1), 0.15, 1),
+      shieldSkill: clamp(d.shieldSkill * q * (profile === 'defender' ? 1.18 : profile === 'hunter' ? 0.95 : 1), 0.08, 1),
+      prediction: clamp(d.prediction * (profile === 'hunter' ? 1.16 : profile === 'opportunist' ? 1.1 : profile === 'defender' ? 0.95 : 1), 0, 0.97),
+      dashSkill: clamp(d.dashSkill * q * (profile === 'hunter' ? 1.14 : profile === 'adventurer' ? 1.08 : profile === 'defender' ? 0.9 : 1), 0.15, 1),
       edgeCare: d.edgeCare,
       reach: d.reach * reachMult * (0.9 + this.rng() * 0.2),
       greed: d.greed * greedMult * (0.9 + this.rng() * 0.2),
@@ -450,6 +454,7 @@ export class Sim {
       shieldReason: null,
       cutId: null,
       cutT: 0,
+      cautionUntil: 0,
     };
   }
 
@@ -504,11 +509,16 @@ export class Sim {
     const widthMax = ai.greed * (0.82 + this.rng() * 0.4);
     const energyScale = clamp(b.energy / 48, 0.6, 1.2);
     // Stronger flags are greedier about carving enemy land; weaker ones prefer safe neutral ground.
-    let sumCells = 0, rivals = 0;
-    for (const e of this.players) if (e.alive && e !== b) { sumCells += e.cells; rivals++; }
+    let sumCells = 0, rivals = 0, leaderIdx = 0, leaderCells = -1;
+    for (const e of this.players) if (e.alive && e !== b) {
+      sumCells += e.cells; rivals++;
+      if (e.cells > leaderCells) { leaderCells = e.cells; leaderIdx = e.idx; }
+    }
     const avgRival = rivals ? sumCells / rivals : b.cells;
     const strength = clamp(0.65 + (b.cells - avgRival) / 2500, 0.35, 1.55);
-    const enemyWeight = (ai.profile === 'raider' ? 0.95 : ai.aggression > 0.72 ? 0.7 : 0.38) * strength;
+    const profileWeight = ai.profile === 'expander' ? 0.42 : ai.profile === 'hunter' ? 0.78
+      : ai.profile === 'defender' ? 0.55 : ai.profile === 'adventurer' ? 1.0 : 0.82;
+    const enemyWeight = profileWeight * (ai.aggression > 0.72 ? 1.1 : 1) * strength;
     const NPTS = 5;
     const PHIS = [Math.PI / 6, Math.PI / 3, Math.PI / 2, (2 * Math.PI) / 3, (5 * Math.PI) / 6];
     let best = null, bestScore = -1e9;
@@ -544,7 +554,7 @@ export class Sim {
       }
       if (!ok) continue;
       const M = arcPoint(Math.PI / 2), E = wps[wps.length - 1];
-      let neutral = 0, own = 0, enemy = 0, outside = 0;
+      let neutral = 0, own = 0, enemy = 0, enemyScore = 0, outside = 0;
       for (let ri = 0; ri < 3; ri++) {
         const rho = (ri + 1) / 3;
         for (const phi of PHIS) {
@@ -552,14 +562,20 @@ export class Sim {
           if (hypot(px.x, px.y) > R - 26) { outside++; continue; }
           const ow = this._ownerAt(px.x, px.y);
           if (ow === b.idx) own++;
-          else if (ow > 0) enemy++;
-          else neutral++;
+          else if (ow > 0) {
+            enemy++;
+            let w = enemyWeight;
+            if (b._grudgeT > this.time && ow === b._grudgeIdx) w *= 1.45;
+            if (ai.profile === 'opportunist' && ow === leaderIdx) w *= 1.35;
+            enemyScore += w;
+          } else neutral++;
         }
       }
-      const gain = neutral + enemy * enemyWeight;
+      const gain = neutral + enemyScore;
       if (gain < 4) continue;
       let score = gain - own * 0.55 - outside * 4 + (D * 0.8 + W * 0.5) * 0.012;
       if (enemy > neutral && b.energy < 35) score -= 4;
+      if (ai.profile === 'adventurer') score *= 1.06;
       // Mild preference for loops nearer the middle (land on the rim gets eroded).
       score -= (hypot(b.x, b.y) + hypot(M.x, M.y) + hypot(E.x, E.y)) / (R * 14);
       // Cautious bots keep their loop a little away from roaming rivals.
@@ -631,11 +647,13 @@ export class Sim {
         ai.planActive = false; ai.mode = 'land'; ai.wps = null;
       }
       if (!onLand) { ai.mode = 'home'; ai.planActive = false; return; }
+      if (this.time < ai.cautionUntil) { ai.mode = 'rest'; ai.planActive = false; ai.wps = null; return; }
       if (this.time < TUNING.BOT_GRACE) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
       // A rival lurking right next to our land: wait on home land instead of stepping out.
+      const lurkR = ai.profile === 'defender' ? 150 : 90;
       for (const e of this.players) {
         if (!e.alive || e === b) continue;
-        if (Math.abs(e.x - b.x) < 140 && Math.abs(e.y - b.y) < 140 && hypot(e.x - b.x, e.y - b.y) < 140) {
+        if (Math.abs(e.x - b.x) < lurkR && Math.abs(e.y - b.y) < lurkR && hypot(e.x - b.x, e.y - b.y) < lurkR) {
           ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return;
         }
       }
@@ -643,7 +661,11 @@ export class Sim {
       if (b.energy < 26) { ai.mode = 'rest'; ai.planActive = false; ai.home = null; ai.homeT = 0; return; }
 
       // Hunt a rival's exposed trail? (Touching it is lethal now, so hunters pre-shield when they can.)
-      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < 0.3 + ai.aggression * 0.55) {
+      const huntChance = 0.24 + ai.aggression * 0.5
+        + (ai.profile === 'hunter' ? 0.18 : ai.profile === 'opportunist' ? 0.08 : ai.profile === 'expander' ? -0.08 : 0);
+      if (this.time >= ai.nextHuntT && b.energy > 34 && this.rng() < huntChance) {
+        let leaderCells = -1;
+        for (const q of this.players) if (q.alive && q !== b) leaderCells = Math.max(leaderCells, q.cells);
         let target = null, bestS = 1e9;
         for (const e of this.players) {
           if (!e.alive || e === b || e.trail.length < 5 || e.trailLen < 60 || e.shield > 0 || e.aegis > 0) continue;
@@ -651,12 +673,15 @@ export class Sim {
           if (dd > 420 + ai.aggression * 260) continue;
           const nt = this._nearestOnTrail(b.x, b.y, e.trail);
           if (nt.d > 440) continue;
-          const score = dd * 0.55 + nt.d * 0.5 - Math.min(130, e.trailLen * 0.1) - (e.cells > b.cells * 1.25 ? 30 : 0) - (e.cells < b.cells * 0.6 ? 55 : 0) - (ai.profile === 'raider' ? 45 : 0);
+          let score = dd * 0.55 + nt.d * 0.5 - Math.min(130, e.trailLen * 0.1) - (e.cells > b.cells * 1.25 ? 30 : 0) - (e.cells < b.cells * 0.6 ? 55 : 0) - (ai.profile === 'hunter' ? 45 : 0);
+          if (b._grudgeT > this.time && e.idx === b._grudgeIdx) score -= 90;
+          if ((ai.profile === 'hunter' || ai.profile === 'opportunist') && e.cells >= leaderCells) score -= 45;
+          if (ai.profile === 'defender' && dd < 260) score -= 20;
           if (score < bestS) { bestS = score; target = e; }
         }
         if (target) {
           ai.mode = 'cut'; ai.cutId = target.id; ai.cutT = 0; ai.planActive = true; ai.wps = null;
-          ai.nextHuntT = this.time + 2.2 + this.rng() * 2.2;
+          ai.nextHuntT = this.time + (ai.profile === 'hunter' ? 1.7 : 2.2) + this.rng() * 2.2;
           if (b.shield <= 0 && b.aegis <= 0 && b.shieldCd <= 0 && b.energy >= cost + 12 && this.rng() < ai.shieldSkill * 0.9) ai.wantShield = true;
           return;
         }
@@ -887,6 +912,10 @@ export class Sim {
       p.recallT = Math.max(0, p.recallT - dt);
       p._cutBlockCd = Math.max(0, p._cutBlockCd - dt);
     }
+    // Rivalry challenges expire harmlessly after their 30-second window.
+    for (const p of this.players) {
+      if (p.alive && p.rivalry && this.time >= p.rivalry.expiresAt) this._endRivalry(p, 'expired');
+    }
 
     // Events (telegraphs, meteors, craters) run before movement.
     this._updateEvent(dt);
@@ -910,34 +939,53 @@ export class Sim {
         const cost = p.overdrive > 0 ? this._dashCost() * 0.5 : this._dashCost();
         if (p.dashCd <= 0 && p.dashTime <= 0 && p.energy >= cost) {
           let dx = inp.x, dy = inp.y;
-          if (hypot(dx, dy) < 0.2) {
-            const sp = hypot(p.vx, p.vy);
-            if (sp > 8) { dx = p.vx / sp; dy = p.vy / sp; } else { dx = Math.cos(p.angle); dy = Math.sin(p.angle); }
-          }
+          if (hypot(dx, dy) < 0.2) { dx = Math.cos(p.angle); dy = Math.sin(p.angle); }
           const m = hypot(dx, dy) || 1;
           dx /= m; dy /= m;
           p.energy -= cost;
           p.dashCd = p.overdrive > 0 ? this._dashCd() * 0.55 : this._dashCd();
           p.dashTime = TUNING.DASH_TIME;
           p.dashDx = dx; p.dashDy = dy;
-          p.vx += dx * TUNING.DASH_IMPULSE;
-          p.vy += dy * TUNING.DASH_IMPULSE;
           p.dashes++;
-          p.angle = Math.atan2(dy, dx);
+          p.angle = Math.atan2(dy, dx); // a dash snaps the heading for an immediate, responsive burst
           this.emit({ type: 'dash', id: p.id, x: p.x, y: p.y, dx, dy });
         }
       }
       const maxSpeed = TUNING.SPEED * (p.overdrive > 0 ? 1.16 : 1);
-      const k = Math.min(1, TUNING.STEER * dt * (p.dashTime > 0 ? 0.35 : 1));
-      p.vx += (inp.x * maxSpeed - p.vx) * k;
-      p.vy += (inp.y * maxSpeed - p.vy) * k;
-      if (p.dashTime > 0) { const drag = Math.exp(-3.4 * dt); p.vx *= drag; p.vy *= drag; }
+      const mag = hypot(inp.x, inp.y);
+      const hasInput = mag > 0.08;
+      if (hasInput) {
+        const targetAngle = Math.atan2(inp.y, inp.x);
+        let da = targetAngle - p.angle;
+        while (da > Math.PI) da -= Math.PI * 2;
+        while (da < -Math.PI) da += Math.PI * 2;
+        // Constant-speed heading steering: quick, smooth turns with no acceleration slide.
+        const turnK = 1 - Math.exp(-TUNING.TURN_SMOOTH * dt);
+        const maxTurn = TUNING.STEER * dt * (p.dashTime > 0 ? 0.65 : 1);
+        p.angle += clamp(da * turnK, -maxTurn, maxTurn);
+        if (p.angle > Math.PI) p.angle -= Math.PI * 2;
+        else if (p.angle < -Math.PI) p.angle += Math.PI * 2;
+      }
+      const dashBoost = p.dashTime > 0 ? TUNING.DASH_IMPULSE * (p.dashTime / TUNING.DASH_TIME) : 0;
+      let speed;
+      if (hasInput || p.dashTime > 0) {
+        speed = maxSpeed + dashBoost;
+      } else {
+        // No live input yet: come to a quick, controlled stop (the client keeps the last direction once moving).
+        speed = hypot(p.vx, p.vy) * Math.exp(-26 * dt);
+        if (speed < 3) speed = 0;
+      }
+      if (speed > 0) {
+        p.vx = Math.cos(p.angle) * speed;
+        p.vy = Math.sin(p.angle) * speed;
+      } else {
+        p.vx = 0; p.vy = 0;
+      }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       const LIM = HALF - 16;
       if (p.x < -LIM) { p.x = -LIM; p.vx = 0; } else if (p.x > LIM) { p.x = LIM; p.vx = 0; }
       if (p.y < -LIM) { p.y = -LIM; p.vy = 0; } else if (p.y > LIM) { p.y = LIM; p.vy = 0; }
-      if (hypot(p.vx, p.vy) > 26) p.angle = Math.atan2(p.vy, p.vx);
       p.radius = TUNING.PLAYER_R;
     }
 
@@ -1075,6 +1123,63 @@ export class Sim {
       p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + TUNING.HOME_REGEN * dt);
       if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
     }
+  }
+
+  _startRivalry(victim, attacker, stolen) {
+    if (!victim || !victim.alive || victim.rivalry || this.time < (victim.rivalryCd || 0)) return;
+    if (!attacker || !attacker.alive || attacker === victim || stolen < 80) return;
+    if (this.counts[victim.idx] <= 0) return;
+    const targetCells = Math.min(120, Math.max(1, Math.ceil(stolen / 2)));
+    victim.rivalry = {
+      targetIdx: attacker.idx, targetId: attacker.id, targetCountry: attacker.country,
+      targetName: attacker.name, targetCells, progress: 0, startedAt: this.time, expiresAt: this.time + 30, stolen,
+    };
+    this.emit({
+      type: 'rivalry', action: 'start', id: victim.id, targetId: attacker.id,
+      targetCountry: attacker.country, targetName: attacker.name, country: victim.country,
+      stolen, targetCells, x: victim.x, y: victim.y,
+    });
+  }
+
+  _progressRivalry(p, victimIdx, gained) {
+    const r = p && p.rivalry;
+    if (!r || gained <= 0 || r.targetIdx !== victimIdx) return;
+    if (this.time > r.expiresAt) { this._endRivalry(p, 'expired'); return; }
+    r.progress = Math.min(r.targetCells, (r.progress || 0) + gained);
+    if (r.progress >= r.targetCells) this._completeRivalry(p, 'steal');
+    else this.emit({
+      type: 'rivalry', action: 'progress', id: p.id, targetId: r.targetId,
+      targetCountry: r.targetCountry, targetName: r.targetName,
+      progress: r.progress, targetCells: r.targetCells, country: p.country,
+    });
+  }
+
+  _completeRivalry(p, how = 'steal') {
+    const r = p && p.rivalry;
+    if (!r) return;
+    p.rivalry = null;
+    p.rivalryCd = this.time + 45;
+    p.rivalryWins = (p.rivalryWins || 0) + 1;
+    const reward = 15;
+    p.energy = Math.min(TUNING.MAX_ENERGY, p.energy + reward);
+    if (p.energy > p.maxEnergy) p.maxEnergy = p.energy;
+    this.emit({
+      type: 'rivalry', action: 'done', id: p.id, targetId: r.targetId,
+      targetCountry: r.targetCountry, targetName: r.targetName, country: p.country,
+      reward, how, x: p.x, y: p.y,
+    });
+  }
+
+  _endRivalry(p, action = 'failed') {
+    const r = p && p.rivalry;
+    if (!r) return;
+    p.rivalry = null;
+    p.rivalryCd = this.time + 45;
+    this.emit({
+      type: 'rivalry', action, id: p.id, targetId: r.targetId,
+      targetCountry: r.targetCountry, targetName: r.targetName, country: p.country,
+      x: p.x, y: p.y,
+    });
   }
 
   _claim(p, selfClose = false, closeIdx = -1) {
@@ -1252,7 +1357,27 @@ export class Sim {
     p.cells = this.counts[my];
     p.cellsClaimed += cells;
     p.cellsStolen += stolen;
+    p.biggestClaim = Math.max(p.biggestClaim || 0, cells);
     if (p.cells > p.maxCells) p.maxCells = p.cells;
+    let topVictim = null;
+    for (const [vIdx, cnt] of lostBy) {
+      const v = this.players[vIdx - 1];
+      p.stolenFrom[vIdx] = (p.stolenFrom[vIdx] || 0) + cnt;
+      const reclaimed = !!(p.lostTo[vIdx] > 0);
+      if (v) {
+        v.lostTo[my] = (v.lostTo[my] || 0) + cnt;
+        v._grudgeIdx = my; v._grudgeT = this.time + 30;
+      }
+      if (!topVictim || cnt > topVictim.cells) {
+        topVictim = { id: v ? v.id : null, name: v ? v.name : '', country: v ? v.country : '', cells: cnt, reclaimed };
+      }
+      // Stealing from the marked rival advances an active Rivalry challenge.
+      this._progressRivalry(p, vIdx, cnt);
+      // A rival that loses 80+ cells in one claim can trigger a 30-second Rivalry against us.
+      if (v && v.alive && cnt >= 80 && !v.rivalry && this.time >= (v.rivalryCd || 0) && this.counts[vIdx] > 0) {
+        this._startRivalry(v, p, cnt);
+      }
+    }
     for (const vIdx of lostBy.keys()) {
       const v = this.players[vIdx - 1];
       if (v) v.cells = this.counts[vIdx];
@@ -1263,7 +1388,10 @@ export class Sim {
     const ns = Math.min(48, cells);
     let cx = 0, cy = 0;
     for (let i = 0; i < ns; i++) { const gi = gained[i]; cx += cellX(gi % N); cy += cellY((gi / N) | 0); }
-    this.emit({ type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns, self: selfClose ? 1 : 0 });
+    this.emit({
+      type: 'claim', id: p.id, cells, stolen, total: p.cells, x: cx / ns, y: cy / ns,
+      self: selfClose ? 1 : 0, topVictim, country: p.country, name: p.name,
+    });
     p._idleX = p.x; p._idleY = p.y;
     this._clearTrail(p);
     for (const vIdx of lostBy.keys()) {
@@ -1290,7 +1418,15 @@ export class Sim {
     p.x = clamp(sx, -LIM, LIM); p.y = clamp(sy, -LIM, LIM);
     p.vx = 0; p.vy = 0; p.recallT = TUNING.RECALL_LOCK;
     p._idleX = p.x; p._idleY = p.y;
-    this.emit({ type: 'cut', id: p.id, by: by ? by.id : null, x: p.x, y: p.y, cause, energy: Math.round(pen) });
+    if (p.isBot && p.bot) {
+      // Let a recalled bot regroup defensively before risking another loop (no suicide loops).
+      p.bot.cautionUntil = this.time + 2.4;
+      p.bot.mode = 'home'; p.bot.planActive = false; p.bot.wps = null; p.bot.home = null; p.bot.homeT = 0;
+    }
+    this.emit({
+      type: 'cut', id: p.id, by: by ? by.id : null, x: p.x, y: p.y, cause, energy: Math.round(pen),
+      country: p.country, byCountry: by ? by.country : '', byName: by ? by.name : '', cut: TUNING.CUT_DIST,
+    });
   }
 
   _checkCuts() {
@@ -1336,6 +1472,7 @@ export class Sim {
     this.emit({
       type: 'cut', id: victim.id, by: cutter ? cutter.id : null,
       x: ex, y: ey, cause: 'cut', killed: true, energy: 0, cells: victim.cells, place: alive,
+      country: victim.country, byCountry: cutter ? cutter.country : '', byName: cutter ? cutter.name : '',
     });
     victim.place = Math.max(1, alive);
     this._eliminate(victim, cutter, 'cut');
@@ -1671,6 +1808,27 @@ export class Sim {
   _eliminate(victim, attacker, cause) {
     if (!victim.alive) return;
     const aliveBefore = this.players.filter((p) => p.alive).length;
+    const killer = attacker && attacker !== victim ? attacker : null;
+    victim.eliminatedBy = killer ? killer.id : null;
+    victim.eliminatedByName = killer ? killer.name : '';
+    victim.eliminatedByCountry = killer ? killer.country : '';
+    victim.eliminatedCause = cause || (killer ? 'annexed' : 'zone');
+    let wasLeader = true;
+    for (const q of this.players) {
+      if (q !== victim && q.alive && q.cells > victim.cells) { wasLeader = false; break; }
+    }
+    if (killer && killer.alive) {
+      killer.kills++;
+      if (wasLeader) killer.leaderKills = (killer.leaderKills || 0) + 1;
+    }
+    // Resolve Rivalry challenges aimed at this victim: direct cut/annex by the challenger completes it;
+    // elimination by anyone else ends it with no penalty (but starts the normal cooldown).
+    for (const q of this.players) {
+      if (!q.alive || !q.rivalry || q.rivalry.targetId !== victim.id) continue;
+      if (q === killer && (cause === 'cut' || cause === 'annexed')) this._completeRivalry(q, cause);
+      else this._endRivalry(q, 'targetGone');
+    }
+    if (victim.rivalry) this._endRivalry(victim, 'failed');
     victim.alive = false;
     victim.energy = 0;
     victim.place = Math.max(1, aliveBefore);
@@ -1682,11 +1840,12 @@ export class Sim {
     for (let i = 0; i < NN; i++) if (o[i] === victim.idx) { o[i] = 0; this.changed.add(i); }
     this.counts[victim.idx] = 0;
     victim.cells = 0;
-    if (attacker && attacker.alive && attacker !== victim) attacker.kills++;
     this._refreshShares();
     victim.share = 0;
     this.emit({
-      type: 'eliminate', id: victim.id, by: attacker ? attacker.id : null, cause,
+      type: 'eliminate', id: victim.id, by: killer ? killer.id : null, cause,
+      byName: killer ? killer.name : '', byCountry: killer ? killer.country : '',
+      wasLeader, leaderKill: !!(killer && wasLeader),
       x: victim.x, y: victim.y, place: victim.place, country: victim.country, name: victim.name,
     });
   }
