@@ -581,6 +581,144 @@ export class Sim {
     return false;
   }
 
+  /* Distance from a point to a victim's live trail at one instant (recorded segments + tip to head). */
+  _pointNearTrailLive(x, y, trail, tipX, tipY, dist) {
+    const n = trail ? trail.length : 0;
+    if (!n) return false;
+    const d2 = dist * dist;
+    if (n === 1) return pointSegDist2(x, y, trail[0].x, trail[0].y, tipX, tipY) <= d2;
+    for (let i = 0; i < n - 1; i++) {
+      const a = trail[i], b = trail[i + 1];
+      if (pointSegDist2(x, y, a.x, a.y, b.x, b.y) <= d2) return true;
+    }
+    const a = trail[n - 1];
+    return pointSegDist2(x, y, a.x, a.y, tipX, tipY) <= d2;
+  }
+
+  /* Earliest fraction t in [0,1] at which the moving head first enters owned land. */
+  _landTime(p0, p1, idx) {
+    if (this._ownerAt(p0.x, p0.y) === idx) return 0;
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const len = hypot(dx, dy);
+    if (len < 1e-6) return Infinity;
+    const steps = Math.max(1, Math.ceil(len / 0.5));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      if (this._ownerAt(p0.x + dx * t, p0.y + dy * t) === idx) return t;
+    }
+    return Infinity;
+  }
+
+  /* Earliest fraction t in [0,1] at which this player's moving head touches its own older exposed trail. */
+  _selfCutTime(trail, p0, p1) {
+    const hitAt = (t) => {
+      const x = p0.x + (p1.x - p0.x) * t, y = p0.y + (p1.y - p0.y) * t;
+      return this._trailHitFromMove(trail, x, y, x, y, x, y, TUNING.CUT_DIST, 2, 0);
+    };
+    if (hitAt(0)) return 0;
+    const N = 8;
+    let lo = 0;
+    for (let i = 1; i <= N; i++) {
+      const t = i / N;
+      if (hitAt(t)) {
+        let hi = t;
+        for (let j = 0; j < 4; j++) {
+          const mid = (lo + hi) / 2;
+          if (hitAt(mid)) hi = mid; else lo = mid;
+        }
+        return hi;
+      }
+      lo = t;
+    }
+    return Infinity;
+  }
+
+  /* Earliest fraction t in [0,1] at which a moving cutter reaches the victim's live trail. */
+  _cutTimeBetween(e0, e1, p0, p1, trail) {
+    const hitAt = (t) => {
+      const ex = e0.x + (e1.x - e0.x) * t, ey = e0.y + (e1.y - e0.y) * t;
+      const px = p0.x + (p1.x - p0.x) * t, py = p0.y + (p1.y - p0.y) * t;
+      return this._pointNearTrailLive(ex, ey, trail, px, py, TUNING.CUT_DIST);
+    };
+    if (hitAt(0)) return 0;
+    const N = 8;
+    let lo = 0;
+    for (let i = 1; i <= N; i++) {
+      const t = i / N;
+      if (hitAt(t)) {
+        let hi = t;
+        for (let j = 0; j < 4; j++) {
+          const mid = (lo + hi) / 2;
+          if (hitAt(mid)) hi = mid; else lo = mid;
+        }
+        return hi;
+      }
+      lo = t;
+    }
+    return Infinity;
+  }
+
+  /* Resolve self-cuts, cuts and land returns in true chronological order within this step. */
+  _resolveChronological() {
+    const alive = this.players.filter((p) => p.alive);
+    const active = alive.filter((p) => p.trail.length > 0);
+    if (!active.length) return null;
+    const prev = new Map();
+    for (const p of active) {
+      prev.set(p, {
+        x: Number.isFinite(p._prevX) ? p._prevX : p.x,
+        y: Number.isFinite(p._prevY) ? p._prevY : p.y,
+      });
+    }
+    const events = [];
+    for (const p of active) {
+      const p0 = prev.get(p), p1 = { x: p.x, y: p.y };
+      if (this._ownerAt(p1.x, p1.y) === p.idx) {
+        const tl = this._landTime(p0, p1, p.idx);
+        if (tl <= 1) events.push({ t: tl, kind: 'claim', p, ord: 0 });
+      }
+      const ts = this._selfCutTime(p.trail, p0, p1);
+      if (ts <= 1) events.push({ t: ts, kind: 'self', p, ord: 2 });
+    }
+    for (const e of alive) {
+      const e0 = { x: Number.isFinite(e._prevX) ? e._prevX : e.x, y: Number.isFinite(e._prevY) ? e._prevY : e.y };
+      const e1 = { x: e.x, y: e.y };
+      const eMinX = Math.min(e0.x, e1.x) - TUNING.CUT_DIST, eMaxX = Math.max(e0.x, e1.x) + TUNING.CUT_DIST;
+      const eMinY = Math.min(e0.y, e1.y) - TUNING.CUT_DIST, eMaxY = Math.max(e0.y, e1.y) + TUNING.CUT_DIST;
+      for (const p of active) {
+        if (p === e) continue;
+        const p0 = prev.get(p), p1 = { x: p.x, y: p.y };
+        const pMinX = Math.min(p.trailMinX, p0.x, p1.x) - TUNING.CUT_DIST;
+        const pMaxX = Math.max(p.trailMaxX, p0.x, p1.x) + TUNING.CUT_DIST;
+        const pMinY = Math.min(p.trailMinY, p0.y, p1.y) - TUNING.CUT_DIST;
+        const pMaxY = Math.max(p.trailMaxY, p0.y, p1.y) + TUNING.CUT_DIST;
+        if (pMaxX < eMinX || pMinX > eMaxX || pMaxY < eMinY || pMinY > eMaxY) continue;
+        const tc = this._cutTimeBetween(e0, e1, p0, p1, p.trail);
+        if (tc <= 1) events.push({ t: tc, kind: 'cut', cutter: e, victim: p, ord: 1 });
+      }
+    }
+    const resolved = new Set(active);
+    if (!events.length) return resolved;
+    events.sort((a, b) => (a.t - b.t) || (a.ord - b.ord));
+    for (const ev of events) {
+      if (ev.kind === 'claim') {
+        const p = ev.p;
+        if (!p.alive || p.trail.length === 0) continue;
+        this._claim(p);
+        p._claimedThisTick = true;
+      } else if (ev.kind === 'self') {
+        const p = ev.p;
+        if (!p.alive || p.trail.length === 0) continue;
+        this._killBySelfCut(p);
+      } else {
+        const p = ev.victim, e = ev.cutter;
+        if (!p.alive || !e.alive || p.trail.length === 0) continue;
+        this._killByCut(p, e);
+      }
+    }
+    return resolved;
+  }
+
   _nearestOwnCell(b, x, y, maxRing = 72) {
     const cx = clamp(Math.floor((x + HALF) / CELL), 0, N - 1);
     const cy = clamp(Math.floor((y + HALF) / CELL), 0, N - 1);
@@ -787,20 +925,44 @@ export class Sim {
     }
   }
 
-  /* Pick a look-ahead direction that does not cross this bot's own exposed trail. */
-  _botSafeDir(b, dx, dy, trailOn) {
-    if (!trailOn || b.trail.length < 2) return { x: dx, y: dy };
-    const look = b.dashTime > 0 ? 125 : 88;
-    const safe = (ux, uy) => !this._trailHitFromMove(
-      b.trail, b.x, b.y, b.x, b.y, b.x + ux * look, b.y + uy * look, TUNING.CUT_DIST + 4, 2, 0
-    );
-    if (safe(dx, dy)) return { x: dx, y: dy };
+  /* Pick a look-ahead steering direction that is safe for this bot's own exposed trail.
+   * Simulates the real turning-rate arc and current/dash speed (turning radius aware). */
+  _botSafeDir(b, dx, dy, trailOn, wantDash = false) {
+    if (!trailOn || b.trail.length < 2) return { x: dx, y: dy, dash: wantDash };
+    const sim = (ux, uy, useDash) => {
+      const maxSpeed = TUNING.SPEED * (b.overdrive > 0 ? 1.16 : 1);
+      const sub = 1 / 60;
+      const target = Math.atan2(uy, ux);
+      let x = b.x, y = b.y;
+      let ang = useDash ? target : b.angle;
+      let dashT = useDash ? TUNING.DASH_TIME : (b.dashTime || 0);
+      const horizon = useDash || dashT > 0 ? 150 : 100;
+      let traveled = 0;
+      for (let step = 0; step < 44 && traveled < horizon; step++) {
+        if (step > 0) dashT = Math.max(0, dashT - sub);
+        let da = target - ang;
+        while (da > Math.PI) da -= Math.PI * 2;
+        while (da < -Math.PI) da += Math.PI * 2;
+        const turnK = 1 - Math.exp(-TUNING.TURN_SMOOTH * sub);
+        const maxTurn = TUNING.STEER * sub * (dashT > 0 ? 0.65 : 1);
+        ang += clamp(da * turnK, -maxTurn, maxTurn);
+        const boost = dashT > 0 ? TUNING.DASH_IMPULSE * (dashT / TUNING.DASH_TIME) : 0;
+        const speed = maxSpeed + boost;
+        const nx = x + Math.cos(ang) * speed * sub;
+        const ny = y + Math.sin(ang) * speed * sub;
+        if (this._trailHitFromMove(b.trail, b.x, b.y, x, y, nx, ny, TUNING.CUT_DIST + 3, 2, 0)) return false;
+        traveled += hypot(nx - x, ny - y);
+        x = nx; y = ny;
+      }
+      return true;
+    };
     const base = Math.atan2(dy, dx);
-    const offs = [0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.25, -1.25, 1.65, -1.65, 2.05, -2.05, 2.5, -2.5, Math.PI];
-    for (const o of offs) {
-      const a = base + o, ux = Math.cos(a), uy = Math.sin(a);
-      if (safe(ux, uy)) return { x: ux, y: uy };
-    }
+    const dirs = [[dx, dy]];
+    const offs = [0.22, -0.22, 0.45, -0.45, 0.7, -0.7, 1.0, -1.0, 1.35, -1.35, 1.75, -1.75, 2.2, -2.2, 2.7, -2.7, Math.PI];
+    for (const o of offs) dirs.push([Math.cos(base + o), Math.sin(base + o)]);
+    if (wantDash && sim(dirs[0][0], dirs[0][1], true)) return { x: dirs[0][0], y: dirs[0][1], dash: true };
+    // Dash is only allowed when the actual arc with dash speed is safe; otherwise steer without it.
+    for (const [ux, uy] of dirs) if (sim(ux, uy, false)) return { x: ux, y: uy, dash: false };
     return null;
   }
 
@@ -809,6 +971,14 @@ export class Sim {
     const ai = b.bot;
     const inp = b.input;
     inp.x = 0; inp.y = 0; inp.dash = false; inp.shield = false;
+    // Opening grace: bots (and disconnected autoPilot flags) stay completely still inside home land.
+    const onHomeNow = this._ownerAt(b.x, b.y) === b.idx;
+    if (this.time < TUNING.BOT_GRACE && b.trail.length === 0 && onHomeNow) {
+      b.vx = 0; b.vy = 0;
+      ai.mode = 'rest'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+      ai.wantShield = false; ai.thinkT = 0;
+      return;
+    }
     ai.thinkT -= dt;
     if (ai.thinkT <= 0) {
       ai.thinkT = Math.max(0.08, ai.reaction * (0.82 + this.rng() * 0.46));
@@ -822,6 +992,7 @@ export class Sim {
       // The loop closed or the trail was recalled: reset and plan again next think.
       ai.wasTrail = false; ai.planActive = false; ai.mode = 'land'; ai.wps = null; ai.home = null;
     }
+    if (ai.mode === 'rest' && this._ownerAt(b.x, b.y) !== b.idx) ai.mode = 'home';
 
     // Emergency shield / sprint home between thinks when an enemy closes in on our trail.
     const cost = this._shieldCost();
@@ -884,17 +1055,8 @@ export class Sim {
         if (ai.homeT <= 0 || !ai.home) { ai.homeT = 0.14; ai.home = this._nearestOwnCell(b, b.x, b.y); }
         if (ai.home && ai.home.found) { gx = ai.home.x; gy = ai.home.y; hasGoal = true; }
         else { gx = 0; gy = 0; hasGoal = true; }
-      } else if (!hasGoal && ai.mode === 'rest') {
-        // Hover gently inside the current owned cell (never wander off home land).
-        ai.homeT -= dt;
-        if (ai.homeT <= 0 || ai.home == null) {
-          ai.homeT = 1.0;
-          const h = this._nearestOwnCell(b, b.x, b.y, 8);
-          ai.home = { x: h.found ? h.x : b.x, y: h.found ? h.y : b.y, found: true, d: 0 };
-        }
-        const a = this.time * 0.8 + b.idx * 1.7;
-        gx = ai.home.x + Math.cos(a) * 10; gy = ai.home.y + Math.sin(a) * 10; hasGoal = true;
       }
+      // 'rest' mode holds position on owned land (no movement input at all).
     }
 
     let dx = gx - b.x, dy = gy - b.y;
@@ -908,25 +1070,31 @@ export class Sim {
       dx += (-b.x / (distC || 1)) * w; dy += (-b.y / (distC || 1)) * w;
     }
     const l = hypot(dx, dy);
-    if (hasGoal && l > 0.001) { inp.x = dx / l; inp.y = dy / l; }
-    // Never steer into our own exposed trail: fan out to the nearest safe direction instead.
-    let selfBlocked = false;
-    if (hasGoal && l > 0.001 && trailOn) {
-      const safeDir = this._botSafeDir(b, inp.x, inp.y, trailOn);
-      if (safeDir) { inp.x = safeDir.x; inp.y = safeDir.y; }
-      else { selfBlocked = true; inp.x = 0; inp.y = 0; }
-    }
-
-    // Dash: close in on a trail, sprint home, or dodge a meteor.
+    // Rest = complete standstill on owned land during grace, caution, lurking and recovery.
+    const restStop = ai.mode === 'rest' && !ai.dodge;
+    let wantDash = false;
     ai.dashTryT -= dt;
-    if (!selfBlocked && b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
-      const dcost = this._dashCost();
-      let wantDash = false;
-      if (ai.mode === 'cut' && dl > 42 && dl < 300 && b.energy >= dcost + 8 && this.rng() < 0.32 + ai.dashSkill * 0.58) wantDash = true;
-      else if (trailOn && ai.mode === 'home' && dl > 150 && b.energy >= dcost + 20 && this.rng() < ai.dashSkill * 0.5) wantDash = true;
-      else if (ai.dodge && b.energy >= dcost + 12 && this.rng() < 0.35 + ai.dashSkill * 0.4) wantDash = true;
-      if (wantDash) { inp.dash = true; ai.dashTryT = 0.35; }
-      else ai.dashTryT = 0.14;
+    if (!restStop && hasGoal && l > 0.001) {
+      if (b.dashCd <= 0 && b.dashTime <= 0 && ai.dashTryT <= 0) {
+        const dcost = this._dashCost();
+        if (ai.mode === 'cut' && dl > 42 && dl < 300 && b.energy >= dcost + 8 && this.rng() < 0.32 + ai.dashSkill * 0.58) wantDash = true;
+        else if (trailOn && ai.mode === 'home' && dl > 150 && b.energy >= dcost + 20 && this.rng() < ai.dashSkill * 0.5) wantDash = true;
+        else if (ai.dodge && b.energy >= dcost + 12 && this.rng() < 0.35 + ai.dashSkill * 0.4) wantDash = true;
+        if (!wantDash) ai.dashTryT = 0.14;
+      }
+      inp.x = dx / l; inp.y = dy / l;
+      let allowDash = wantDash;
+      if (trailOn) {
+        // Turning-radius and dash-speed aware self-trail avoidance; dash only if its arc is safe.
+        const safe = this._botSafeDir(b, inp.x, inp.y, trailOn, wantDash);
+        if (safe) { inp.x = safe.x; inp.y = safe.y; allowDash = safe.dash; }
+        else {
+          inp.x = 0; inp.y = 0; allowDash = false;
+          ai.mode = 'home'; ai.planActive = false; ai.wps = null; ai.home = null; ai.homeT = 0;
+        }
+      }
+      if (allowDash) { inp.dash = true; ai.dashTryT = 0.35; }
+      else if (wantDash) ai.dashTryT = Math.max(ai.dashTryT, 0.25);
     }
   }
 
@@ -1081,9 +1249,8 @@ export class Sim {
       if (hasInput || p.dashTime > 0) {
         speed = maxSpeed + dashBoost;
       } else {
-        // No live input yet: come to a quick, controlled stop (the client keeps the last direction once moving).
-        speed = hypot(p.vx, p.vy) * Math.exp(-26 * dt);
-        if (speed < 3) speed = 0;
+        // No live input: hold position (the client keeps the last direction once movement starts).
+        speed = 0;
       }
       if (speed > 0) {
         p.vx = Math.cos(p.angle) * speed;
@@ -1099,8 +1266,8 @@ export class Sim {
       p.radius = TUNING.PLAYER_R;
     }
 
-    this._updateTrails(dt, R);
-    this._checkCuts();
+    const resolvedTrail = this._resolveChronological();
+    this._updateTrails(dt, R, resolvedTrail);
 
     // Power-up expiry.
     for (let i = this.powerups.length - 1; i >= 0; i--) {
@@ -1152,9 +1319,16 @@ export class Sim {
     p._hasExit = false; p._landKnown = false;
   }
 
-  _updateTrails(dt, R) {
+  _updateTrails(dt, R, resolved = null) {
     for (const p of this.players) {
       if (!p.alive) continue;
+      if (p._claimedThisTick) {
+        // Already claimed at its exact land-return time in _resolveChronological.
+        p._claimedThisTick = false;
+        p._landX = p.x; p._landY = p.y; p._landKnown = true; p._offLand = false;
+        p._idleX = p.x; p._idleY = p.y;
+        continue;
+      }
       const own = this._ownerAt(p.x, p.y) === p.idx;
       if (!own) p._offLand = true;
       if (own) {
@@ -1200,7 +1374,9 @@ export class Sim {
       }
       // Touching any previously exposed part of your own trail is lethal (self_cut);
       // only returning to actually owned land closes and claims a loop.
-      if (this._trailHitFromMove(p.trail, p.x, p.y, p._prevX, p._prevY, p.x, p.y, TUNING.CUT_DIST)) {
+      // Trails active at the start of the step were already resolved chronologically.
+      if ((!resolved || !resolved.has(p)) &&
+        this._trailHitFromMove(p.trail, p.x, p.y, p._prevX, p._prevY, p.x, p.y, TUNING.CUT_DIST)) {
         this._killBySelfCut(p);
         continue;
       }
